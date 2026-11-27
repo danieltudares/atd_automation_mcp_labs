@@ -20,3 +20,5 @@ mcp/topology.json
 # ANTA PSIRT: outputs regenerated from inventory.yml on every run (psirt/run_psirt.py)
 sites/dc*/anta/psirt_inventory.yml
 sites/dc*/anta/reports/psirt_report.*
+
+.devcontainer/devcontainer.json
