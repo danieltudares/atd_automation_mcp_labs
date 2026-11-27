@@ -1,42 +1,42 @@
-# Batfish 사전 검증 → AVD 배포 → ANTA 검증 → 호스트 통신 확인: 전체 실행 기록
+# Batfish Preflight → AVD Deployment → ANTA Validation → Host Connectivity: Full Execution Record
 
-> 이 문서는 **AVD 6.3.0** 시점의 실행 기록입니다. AVD 6.4.0으로 전환한 뒤 같은 절차(Batfish → 배포 → ANTA →
-> 호스트 통신)와 Lab 1~6, §7-A 장애 주입 실습을 다시 수행한 결과는
-> [`avd-6.4-upgrade-verification.md`](avd-6.4-upgrade-verification.md)에 있습니다.
+> This document records an **AVD 6.3.0** run. Results from repeating the Batfish → deployment → ANTA →
+> host connectivity workflow, Labs 1–6, and the §7-A fault injection exercise after upgrading to AVD 6.4.0
+> are in [`avd-6.4-upgrade-verification.md`](avd-6.4-upgrade-verification.md).
 
-`lab guide/batfish-preflight-guide.md`에서 만든 사전 검증 절차를 실제 ATD 랩에 그대로 적용하고,
-그 뒤 AVD 배포와 ANTA 검증, 호스트 간 통신까지 한 번에 이어서 실행한 기록입니다.
-**아래 로그는 모두 실제 실행 결과이며 편집하지 않았습니다**(길이 문제로 일부 구간은 발췌).
+This record applies the preflight workflow from `lab guide/batfish-preflight-guide.md` to an actual ATD lab,
+then continues through AVD deployment, ANTA validation, and host connectivity testing.
+**Logs below come from actual executions; Korean labels and explanatory text have been translated into English** (some sections are excerpted for length).
 
-- 실행 일자: 2026-08-22
-- 대상: dc1(`s1-*`) + dc2(`s2-*`), 총 24대 (spine 4, leaf 8, border-leaf 4, DCI core 4, host 4)
-- 랩 상태: `evpn-vxlan-labs.md`의 **Lab 1~6이 모두 적용된 상태**
+- Execution date: 2026-08-22
+- Targets: dc1 (`s1-*`) + dc2 (`s2-*`), 24 devices (4 spines, 8 leafs, 4 border leafs, 4 DCI cores, 4 hosts)
+- Lab state: **All Labs 1–6 applied** from `evpn-vxlan-labs.md`
 
-| 구성요소 | 버전 |
+| Component | Version |
 |---|---|
-| Batfish 서비스 | `batfish/allinone:latest` (2025.07.07 빌드) — OpenJDK 17.0.20 위에서 직접 실행 |
+| Batfish service | `batfish/allinone:latest` (2025.07.07 build), running directly on OpenJDK 17.0.20 |
 | pybatfish | 2025.07.07.2423 |
 | AVD | 6.3.0 (`pyavd` 6.3.0, `arista.avd` collection 6.3.0) |
 | ANTA | 1.8.0 |
 | ansible-core | 2.16.14 |
 | EOS | 4.36.0.1F (cEOS-lab) |
 
-## 실행 순서와 결과 요약
+## Execution Order and Results Overview
 
-| # | 단계 | 명령 | 결과 |
+| # | Stage | Command | Result |
 |---|---|---|---|
-| 1 | AVD 설정 빌드 | `make build_dc1`, `make build_dc2` | 성공 (16대 설정 재생성, failed=0) |
-| 2 | **Batfish 사전 검증** | `make preflight` | **PASS 28 / FAIL 0** |
-| 3 | AVD 배포 (DC1) | `make deploy_dc1_eapi` | 설정 push 성공, ANTA에서 **BGP 2건 실패** |
-| 4 | 원인 조치 | `make deploy_dc1_dci`, `make deploy_dc2_dci` | DCI core 4대 설정 배포 (changed=1) |
-| 5 | AVD 배포 (DC2) | `make deploy_dc2_eapi` | 설정 push 성공 |
-| 6 | ANTA 재검증 | `make verify_dc1` | 프로토콜 계열 **전항목 통과** (잔여 실패는 랩 환경 요인) |
-| 7 | 호스트 간 통신 | `ping vrf <n> <ip>` 32건 | **성공 28건 + 실패 4건**(VRF 격리, 막히는 것이 정상) — 기대와 결과 전부 일치 |
-| 8 | 장애 시나리오 (§10) | Edge에 VTEP 블랙홀 주입 → 복구 | Batfish **탐지**, BGP·ANTA **미탐지**, DC 간 통신 100% 손실 |
+| 1 | AVD configuration build | `make build_dc1`, `make build_dc2` | Success (16 device configurations regenerated, failed=0) |
+| 2 | **Batfish preflight** | `make preflight` | **PASS 28 / FAIL 0** |
+| 3 | AVD deployment (DC1) | `make deploy_dc1_eapi` | Configuration push succeeded; **2 BGP failures** in ANTA |
+| 4 | Remediation | `make deploy_dc1_dci`, `make deploy_dc2_dci` | Deployed configurations to 4 DCI cores (changed=1) |
+| 5 | AVD deployment (DC2) | `make deploy_dc2_eapi` | Configuration push succeeded |
+| 6 | ANTA revalidation | `make verify_dc1` | **All protocol checks passed** (remaining failures caused by the lab environment) |
+| 7 | Host connectivity | 32 `ping vrf <n> <ip>` tests | **28 successes + 4 failures** (expected VRF isolation), all matching expectations |
+| 8 | Fault scenario (§10) | Inject edge VTEP blackhole → recover | Batfish **detected** it; BGP/ANTA **missed** it; inter-DC traffic had 100% loss |
 
 <br>
 
-## 1. AVD 설정 빌드
+## 1. Build AVD Configurations
 
 ```
 $ make build_dc1
@@ -54,107 +54,107 @@ s1-spine2                  : ok=4    changed=0    unreachable=0    failed=0
 $ make build_dc2
 ...
 s2-spine1                  : ok=12   changed=0    unreachable=0    failed=0   skipped=1
-(이하 동일, failed=0)
+(Remaining output equivalent, failed=0)
 ```
 
-이 시점에 `sites/dc{1,2}/intended/configs/*.cfg` 16개 파일이 최신 상태가 됩니다. 여기까지는
-아직 어떤 장비도 건드리지 않았습니다.
+All 16 `sites/dc{1,2}/intended/configs/*.cfg` files are now current. No devices have been
+changed at this point.
 
 <br>
 
-## 2. Batfish 사전 검증 — 배포 전
+## 2. Batfish Preflight — Before Deployment
 
-`make preflight`는 위에서 생성된 16개 AVD 설정에 더해 DCI core 4대(`dci_configs/`)와
-호스트 4대(`host_configs/`)의 정적 설정까지 합쳐 **24개 노드짜리 스냅샷**을 만들고 검증합니다.
-장비 접속은 일어나지 않습니다.
+`make preflight` combines the 16 generated AVD configurations with static configurations for four
+DCI cores (`dci_configs/`) and four hosts (`host_configs/`) into a **24-node snapshot** for validation.
+No device connections occur.
 
 ```
 $ make preflight
 
-스냅샷: /home/coder/project/labfiles/atd_avd_l3_dc/batfish/snapshots/dc1-dc2
-노드 24개: s1-brdr1, s1-brdr2, s1-core1, s1-core2, s1-host1, s1-host2, s1-leaf1, s1-leaf2, s1-leaf3, s1-leaf4, s1-spine1, s1-spine2, s2-brdr1, s2-brdr2, s2-core1, s2-core2, s2-host1, s2-host2, s2-leaf1, s2-leaf2, s2-leaf3, s2-leaf4, s2-spine1, s2-spine2
+Snapshot: /home/coder/project/labfiles/atd_avd_l3_dc/batfish/snapshots/dc1-dc2
+24 nodes: s1-brdr1, s1-brdr2, s1-core1, s1-core2, s1-host1, s1-host2, s1-leaf1, s1-leaf2, s1-leaf3, s1-leaf4, s1-spine1, s1-spine2, s2-brdr1, s2-brdr2, s2-core1, s2-core2, s2-host1, s2-host2, s2-leaf1, s2-leaf2, s2-leaf3, s2-leaf4, s2-spine1, s2-spine2
 
-[공통 검사]
-  [✔] 설정 파싱                                  24개 파일 모두 ARISTA로 파싱, 노드 24개 (경고 61건은 Batfish 미지원 문법으로 확인됨)
-  [✔] 미정의 참조                                 존재하지 않는 ACL/route-map/peer-group/prefix-list 참조 없음
-  [✔] 중복 IP                                  설계상 공유 주소(anycast GW 7개, MLAG 공유 VTEP 6개) 외 중복 없음
-        10.1.1.115: s2-leaf3/s2-leaf4 공유 VTEP
-        10.1.1.102: s2-brdr1/s2-brdr2 공유 VTEP
-        10.1.1.114: s2-leaf1/s2-leaf2 공유 VTEP
-        10.1.1.14: s1-leaf1/s1-leaf2 공유 VTEP
-        10.1.1.2: s1-brdr1/s1-brdr2 공유 VTEP
-        10.1.1.15: s1-leaf3/s1-leaf4 공유 VTEP
-  [✔] 물리 토폴로지                                L1 링크 58개 / L3 인접 628개, 모든 Ethernet 인터페이스의 대향이 확인됨
-  [✔] L3 링크 MTU                              IP가 붙은 모든 P2P 링크의 양단 MTU 일치
-  [✔] BGP 세션 호환성                             176개 세션 모두 UNIQUE_MATCH (AS/IP/peer-group 정합)
-  [✔] BGP 세션 수립(모델)                          176개 세션 모두 ESTABLISHED (언더레이 도달성까지 성립)
-  [✔] VTEP 간 도달성                             VTEP 6개 × 출발 노드 12대 = 72개 조합 모두 도달 가능
+[Common checks]
+  [✔] Configuration parsing         All 24 files parsed as ARISTA, 24 nodes (61 warnings confirmed as unsupported Batfish syntax)
+  [✔] Undefined references          No references to nonexistent ACLs/route-maps/peer-groups/prefix-lists
+  [✔] Duplicate IPs                 No duplicates except intentionally shared addresses (7 anycast GWs, 6 shared MLAG VTEPs)
+        10.1.1.115: s2-leaf3/s2-leaf4 shared VTEP
+        10.1.1.102: s2-brdr1/s2-brdr2 shared VTEP
+        10.1.1.114: s2-leaf1/s2-leaf2 shared VTEP
+        10.1.1.14: s1-leaf1/s1-leaf2 shared VTEP
+        10.1.1.2: s1-brdr1/s1-brdr2 shared VTEP
+        10.1.1.15: s1-leaf3/s1-leaf4 shared VTEP
+  [✔] Physical topology             58 L1 links / 628 L3 adjacencies, remote endpoints identified for all Ethernet interfaces
+  [✔] L3 link MTU                   Matching MTUs at both ends of every P2P link with IP addresses
+  [✔] BGP session compatibility     All 176 sessions UNIQUE_MATCH (consistent AS/IP/peer-group)
+  [✔] BGP session establishment (model) All 176 sessions ESTABLISHED (including underlay reachability)
+  [✔] VTEP reachability             All 6 VTEPs × 12 source nodes = 72 combinations reachable
 
-[Lab 1 시나리오 검사]
-  [✔] VLAN 30/40/50 SVI/게이트웨이                leaf 8대 모두 VLAN 30,40,50 SVI 존재, anycast GW/VRF 양 DC 동일
-  [✔] VLAN 30/40/50 VXLAN VNI 매핑             VLAN 30->VNI 10030  VLAN 40->VNI 10040  VLAN 50->VNI 10050
+[Lab 1 scenario checks]
+  [✔] VLAN 30/40/50 SVI/gateway      All 8 leafs have VLAN 30,40,50 SVIs, with identical anycast GW/VRF across both DCs
+  [✔] VLAN 30/40/50 VXLAN VNI mapping VLAN 30->VNI 10030  VLAN 40->VNI 10040  VLAN 50->VNI 10050
 
-[Lab 2 시나리오 검사]
-  [✔] Border Leaf 편입                         Border Leaf 4대 렌더링됨: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
-  [✔] Border Leaf ↔ DCI core 언더레이            P2P eBGP 8개 세션 수립 (172.16.255.0/24 대역)
-  [✔] Border Leaf 로컬 EVPN 오버레이               spine과 EVPN 세션 8개 수립
+[Lab 2 scenario checks]
+  [✔] Border Leaf integration       4 Border Leafs rendered: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
+  [✔] Border Leaf ↔ DCI core underlay 8 P2P eBGP sessions established (172.16.255.0/24 range)
+  [✔] Border Leaf local EVPN overlay 8 EVPN sessions established with spines
 
-[Lab 3 시나리오 검사]
-  [✔] EVPN Gateway 원격 피어링                    DC 간 EBGP_MULTIHOP EVPN 세션 8개 수립 (Loopback0 10.1.0.x ↔ 10.1.0.1xx)
-  [✔] EVPN 경로 재발신 표시                         'domain remote'가 Border Leaf 4대에만 존재: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
-  [✔] VTEP 간 언더레이 도달성                        s1-leaf1(10.1.1.14) → s2-leaf1(10.1.1.114) 경로 32개 ACCEPTED
+[Lab 3 scenario checks]
+  [✔] EVPN Gateway remote peering   8 inter-DC EBGP_MULTIHOP EVPN sessions established (Loopback0 10.1.0.x ↔ 10.1.0.1xx)
+  [✔] EVPN route re-origination markers 'domain remote' appears only on 4 Border Leafs: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
+  [✔] Inter-VTEP underlay reachability s1-leaf1(10.1.1.14) → s2-leaf1(10.1.1.114) has 32 ACCEPTED paths
         s1-leaf1 → s1-spine1 → s1-brdr1 → s1-core1 → s2-core1 → s2-brdr1 → s2-spine1 → s2-leaf1
 
-[Lab 4 시나리오 검사]
-  [✔] VLAN 100/200 SVI/게이트웨이                 leaf 8대 모두 VLAN 100,200 SVI 존재, anycast GW/VRF 양 DC 동일
-  [✔] VLAN 100/200 VXLAN VNI 매핑              VLAN 100->VNI 20100  VLAN 200->VNI 20200
-  [✔] 테넌트 VRF 분리                             leaf 8대에 vrf 100 / vrf 200 인스턴스 존재 (VLAN별 전용 VRF)
-  [✔] VRF 100/200 격리                         VRF 100 라우팅 테이블에 VLAN 200 대역(10.200.200.0/24) 경로 없음
+[Lab 4 scenario checks]
+  [✔] VLAN 100/200 SVI/gateway       All 8 leafs have VLAN 100,200 SVIs, with identical anycast GW/VRF across both DCs
+  [✔] VLAN 100/200 VXLAN VNI mapping VLAN 100->VNI 20100  VLAN 200->VNI 20200
+  [✔] Tenant VRF separation         All 8 leafs have vrf 100 / vrf 200 instances (a dedicated VRF per VLAN)
+  [✔] VRF 100/200 isolation         No route to VLAN 200 subnet (10.200.200.0/24) in the VRF 100 routing table
 
-[Lab 5 시나리오 검사]
-  [✔] DCI core 설정 파싱                         core 4대 파싱/라우팅 모델 정상: s1-core1, s1-core2, s2-core1, s2-core2
-  [✔] CVP topology 태그 변수                     cv_device_tags 활성: sites/dc1/group_vars/dc1_dci.yml, sites/dc2/group_vars/dc2_dci.yml (태그 자체는 Batfish 검증 대상이 아님 — CVP 메타데이터)
+[Lab 5 scenario checks]
+  [✔] DCI core configuration parsing Parsing/routing models valid for 4 cores: s1-core1, s1-core2, s2-core1, s2-core2
+  [✔] CVP topology tag variables    cv_device_tags enabled: sites/dc1/group_vars/dc1_dci.yml, sites/dc2/group_vars/dc2_dci.yml (tags themselves are outside Batfish validation — CVP metadata)
 
-[Lab 6 시나리오 검사]
-  [✔] 프로브 소스 Loopback210                     leaf 4대에 VRF A 전용 /32 고유 주소 구성
+[Lab 6 scenario checks]
+  [✔] Probe source Loopback210      Unique /32 addresses dedicated to VRF A on 4 leafs
         s1-leaf1: 10.255.10.14/32 (vrf A)
         s1-leaf2: 10.255.10.16/32 (vrf A)
         s2-leaf3: 10.255.10.115/32 (vrf A)
         s2-leaf4: 10.255.10.117/32 (vrf A)
-  [✔] virtual source-nat 짝 맞춤                4대 모두 Loopback210 + source-nat 쌍 구성
-  [✔] 프로브 경로 s1-leaf1 → s2-host2             10.255.10.14 → 10.10.10.22 ACCEPTED
+  [✔] virtual source-nat pairing    All 4 devices have paired Loopback210 + source-nat configurations
+  [✔] Probe path s1-leaf1 → s2-host2 10.255.10.14 → 10.10.10.22 ACCEPTED
         s1-leaf1 → s2-host2
-  [✔] 프로브 경로 s1-leaf2 → s2-host2             10.255.10.16 → 10.10.10.22 ACCEPTED
+  [✔] Probe path s1-leaf2 → s2-host2 10.255.10.16 → 10.10.10.22 ACCEPTED
         s1-leaf2 → s2-host2
-  [✔] 프로브 경로 s2-leaf3 → s1-host1             10.255.10.115 → 10.10.10.11 ACCEPTED
+  [✔] Probe path s2-leaf3 → s1-host1 10.255.10.115 → 10.10.10.11 ACCEPTED
         s2-leaf3 → s1-host1
-  [✔] 프로브 경로 s2-leaf4 → s1-host1             10.255.10.117 → 10.10.10.11 ACCEPTED
+  [✔] Probe path s2-leaf4 → s1-host1 10.255.10.117 → 10.10.10.11 ACCEPTED
         s2-leaf4 → s1-host1
 
 ========================================================================
 PASS 28 / FAIL 0 / WARN 0 / SKIP 0
-리포트: /home/coder/project/labfiles/atd_avd_l3_dc/batfish/reports/preflight_dc1-dc2_20260822_115617.md
+Report: /home/coder/project/labfiles/atd_avd_l3_dc/batfish/reports/preflight_dc1-dc2_20260822_115617.md
 ========================================================================
 ```
 
-### 이 단계에서 확인된 것
+### What This Stage Verified
 
-- **24개 설정 파일 전부 ARISTA로 파싱** — 파싱 경고 61건은 모두 Batfish가 지원하지 않는 EOS 고유
-  문법(`rd evpn domain remote`, `monitor connectivity`, `ip address virtual source-nat` 등)으로,
-  사전에 분류해 둔 목록과 일치했습니다.
-- **BGP 176개 세션 전부 ESTABLISHED (모델상)** — 단순 설정 정합성뿐 아니라, 언더레이 경로를
-  계산해 피어 주소에 실제로 패킷이 닿는지까지 확인한 결과입니다. 여기에는 DCI를 넘어가는
-  Border Leaf 간 EVPN 멀티홉 세션 8개가 포함됩니다.
-- **Lab 1~6 시나리오 20개 항목 전부 PASS** — VLAN 30/40/50과 100/200의 SVI·anycast GW·VNI 매핑이
-  양 DC에서 동일하고, VRF 100/200이 격리되어 있으며, Lab 6의 프로브 소스 주소가 leaf마다 고유하고
-  감시 대상 호스트까지 경로가 성립함을 배포 전에 확인했습니다.
-- **DC 간 VTEP 경로가 의도한 대로 흐름** — `s1-leaf1(10.1.1.14) → s2-leaf1(10.1.1.114)` 경로가
-  `s1-spine1 → s1-brdr1 → s1-core1 → s2-core1 → s2-brdr1 → s2-spine1 → s2-leaf1`로 계산되어,
-  트래픽이 Border Leaf와 DCI core를 경유한다는 설계 의도가 확인되었습니다(ECMP 조합 32개).
+- **All 24 configurations parsed as ARISTA:** all 61 warnings came from unsupported EOS-specific syntax
+  (`rd evpn domain remote`, `monitor connectivity`, `ip address virtual source-nat`, etc.) and matched
+  the previously classified list.
+- **All 176 BGP sessions ESTABLISHED in the model:** this checks both configuration consistency and
+  calculated underlay reachability to peer addresses, including eight inter-DC multihop EVPN sessions
+  between Border Leafs.
+- **All 20 Lab 1–6 scenario checks PASS:** verified matching SVI/anycast GW/VNI settings for VLANs
+  30/40/50 and 100/200 across DCs, isolated VRFs 100/200, unique per-leaf Lab 6 probe sources,
+  and routes to monitored hosts, all before deployment.
+- **Inter-DC VTEP paths follow the intended route:** `s1-leaf1(10.1.1.14) → s2-leaf1(10.1.1.114)`
+  follows `s1-spine1 → s1-brdr1 → s1-core1 → s2-core1 → s2-brdr1 → s2-spine1 → s2-leaf1`,
+  confirming transit through Border Leafs and DCI cores (32 ECMP combinations).
 
 <br>
 
-## 3. AVD 배포 (DC1) — 그리고 사전 검증이 볼 수 없었던 문제
+## 3. AVD Deployment (DC1) — A Problem Preflight Could Not See
 
 ```
 $ make deploy_dc1_eapi
@@ -162,7 +162,7 @@ $ make deploy_dc1_eapi
 TASK [load configuration from file] ********************************************
 ok: [s1-spine1]
 ok: [s1-spine2]
-ok: [s1-leaf1] ... ok: [s1-brdr2]        <- changed=0, 즉 live 설정이 intended와 이미 일치
+ok: [s1-leaf1] ... ok: [s1-brdr2]        <- changed=0: live configuration already matches intended
 
 PLAY [validate states on EOS devices] ******************************************
 TASK [arista.avd.anta_runner : Run ANTA] ***************************************
@@ -173,7 +173,7 @@ fatal: [s1-spine1 -> localhost]: FAILED! => {"anta_tests_summary": {
     "tests_skipped": 56, "tests_unset": 0, "total_tests": 252}, ...
 ```
 
-26건 실패 중 **2건이 진짜 문제**였습니다.
+Of the 26 failures, **two represented a real problem**.
 
 ```
 s1-brdr1 | VerifyBGPPeerSession | ['Peer: 172.16.255.1 VRF: default - Incorrect session state -
@@ -183,8 +183,8 @@ s1-brdr2 | VerifyBGPPeerSession | ['Peer: 172.16.255.5 ... Actual: Active',
                                    'Peer: 172.16.255.7 ... Actual: Active']
 ```
 
-Border Leaf → DCI core 방향 eBGP가 `Active`(수립 실패) 상태였습니다. Batfish는 같은 세션을
-`ESTABLISHED`로 계산했는데 실제로는 붙지 않은 것입니다. 장비에서 직접 확인한 결과:
+Border Leaf → DCI core eBGP sessions were `Active` (not established), despite Batfish predicting
+`ESTABLISHED` for the same sessions. Direct inspection showed:
 
 ```
 $ ansible -i sites/dc1/inventory.yml dc1_dci -m arista.eos.eos_command \
@@ -196,18 +196,18 @@ s1-core1 | SUCCESS =>
     Management0     192.168.0.102/24     up         up              1500
 ```
 
-**DCI core 4대에 Management0 외에 아무 설정도 없었습니다.** ATD 랩이 재시작되면서 `dci_configs/`가
-배포되지 않은 상태였던 것입니다(core는 CVP/eos_designs 관리 대상이 아닌 정적 설정 장비라,
-`make deploy_dc{n}_dci`를 따로 돌려야 합니다).
+**All four DCI cores had no configuration beyond Management0.** After the ATD restart, `dci_configs/`
+had not been deployed. Cores use static configurations outside CVP/eos_designs management and require
+a separate `make deploy_dc{n}_dci` run.
 
-> **이것이 Batfish와 ANTA의 역할 분담을 보여주는 사례입니다.** Batfish는 `dci_configs/s1-core1.cfg`
-> **파일**을 읽고 "이 설정이면 세션이 붙는다"고 정확히 계산했습니다. 그 설정이 장비에 실제로
-> 올라갔는지는 Batfish가 알 수 있는 영역이 아니고, 그건 ANTA가 잡았습니다. 사전 검증은 배포 전
-> 실수를 없애 주지만 배포 자체를 대신하지는 않습니다.
+> **This illustrates the complementary roles of Batfish and ANTA.** Batfish correctly read the
+> `dci_configs/s1-core1.cfg` **file** and predicted that those configurations would establish the sessions.
+> It cannot know whether the configurations were actually deployed; ANTA detected that gap.
+> Preflight catches configuration mistakes before deployment, but does not replace deployment itself.
 
 <br>
 
-## 4. 원인 조치 — DCI core 설정 배포
+## 4. Remediation — Deploy DCI Core Configurations
 
 ```
 $ make deploy_dc1_dci
@@ -225,7 +225,7 @@ s2-core1  : ok=2  changed=1  unreachable=0  failed=0
 s2-core2  : ok=2  changed=1  unreachable=0  failed=0
 ```
 
-배포 직후 Border Leaf에서 세션 상태를 확인하면, Batfish가 예측한 대로 붙습니다.
+Immediately after deployment, Border Leaf sessions established as Batfish predicted.
 
 ```
 $ ansible -i sites/dc1/inventory.yml s1-brdr1 -m arista.eos.eos_command \
@@ -241,7 +241,7 @@ Router identifier 10.1.0.2, local AS number 65099
   s1-brdr2_Vlan4093        192.1.1.3    4 65099        139     138   0    0 01:47:37 Estab  21
 ```
 
-EVPN Gateway(Lab 3)의 DC 간 원격 피어링도 함께 살아났습니다.
+Inter-DC EVPN Gateway remote peering (Lab 3) also recovered.
 
 ```
 $ ansible -i sites/dc1/inventory.yml s1-brdr1 -m arista.eos.eos_command \
@@ -256,12 +256,12 @@ Router identifier 10.1.0.2, local AS number 65099
   s2-brdr2             10.1.0.104 4 65199         95      88   0    0 00:02:29 Estab  72
 ```
 
-`10.1.0.102`/`10.1.0.104`(반대쪽 DC의 Border Leaf) 세션이 `Estab` — Batfish가 사전 검증 단계에서
-`EBGP_MULTIHOP EVPN 세션 8개 수립`이라고 계산했던 바로 그 세션들입니다.
+Sessions to `10.1.0.102`/`10.1.0.104` (remote DC Border Leafs) show `Estab`: these are the same
+sessions Batfish predicted as eight established `EBGP_MULTIHOP` EVPN sessions during preflight.
 
 <br>
 
-## 5. AVD 배포 (DC2)
+## 5. AVD Deployment (DC2)
 
 ```
 $ make deploy_dc2_eapi
@@ -275,9 +275,9 @@ s2-brdr1 ~ s2-spine2         : ok=2  changed=0  unreachable=0  failed=0
 
 <br>
 
-## 6. ANTA 배포 후 검증
+## 6. ANTA Post-Deployment Validation
 
-DCI core 배포 후 다시 실행한 결과입니다.
+Results after redeploying DCI core configurations and rerunning validation:
 
 ```
 $ make verify_dc1
@@ -289,105 +289,105 @@ TASK [arista.avd.anta_runner : Run ANTA] ***************************************
 
 | | DC1 | DC2 |
 |---|---|---|
-| 전체 테스트 | 252 | 252 |
-| 통과 | 172 | 172 |
-| 실패 | 24 | 24 |
-| 건너뜀 | 56 | 56 |
+| Total tests | 252 | 252 |
+| Passed | 172 | 172 |
+| Failed | 24 | 24 |
+| Skipped | 56 | 56 |
 
-### 통과한 테스트 (DC1 기준, DC2 동일)
+### Passed Tests (DC1 Shown; DC2 Identical)
 
 `VerifyAgentLogs`×8; `VerifyBGPPeerSession`×8; `VerifyCoredump`×8; `VerifyIllegalLACP`×6; `VerifyInterfaceDiscards`×8; `VerifyInterfaceErrDisabled`×8; `VerifyInterfaceErrors`×8; `VerifyInterfaceUtilization`×8; `VerifyInterfacesStatus`×8; `VerifyLLDPNeighbors`×8; `VerifyMaintenance`×8; `VerifyMlagConfigSanity`×6; `VerifyMlagInterfaces`×6; `VerifyMlagStatus`×6; `VerifyNTP`×8; `VerifyPortChannels`×6; `VerifyReachability`×8; `VerifyReloadCause`×8; `VerifyRoutingProtocolModel`×8; `VerifyRunningConfigDiffs`×8; `VerifySTPCounters`×8; `VerifyVxlanConfigSanity`×6; `VerifyZeroTouch`×8
 
-프로토콜/설계 검증 계열이 모두 통과했습니다. 특히:
+All protocol/design checks passed, including:
 
-- `VerifyBGPPeerSession` ×8 — 3절에서 실패했던 항목. DCI core 배포 후 전 장비 통과
-- `VerifyVxlanConfigSanity` ×6 — VXLAN/VNI 설정 정합성
-- `VerifyMlagStatus`/`VerifyMlagInterfaces`/`VerifyMlagConfigSanity` ×6씩 — MLAG 상태
-- `VerifyRunningConfigDiffs` ×8 — **장비의 running-config가 AVD intended config와 완전 일치**
-- `VerifyInterfacesStatus`/`VerifyLLDPNeighbors` ×8 — 인터페이스/이웃 상태
-- `VerifyReachability` ×8 — 관리 도달성
+- `VerifyBGPPeerSession` ×8 — the failures from section 3; all devices pass after DCI deployment.
+- `VerifyVxlanConfigSanity` ×6 — VXLAN/VNI configuration consistency.
+- `VerifyMlagStatus`/`VerifyMlagInterfaces`/`VerifyMlagConfigSanity` ×6 each — MLAG state.
+- `VerifyRunningConfigDiffs` ×8 — **device running-config matches AVD intended configuration exactly**.
+- `VerifyInterfacesStatus`/`VerifyLLDPNeighbors` ×8 — interface/neighbor state.
+- `VerifyReachability` ×8 — management reachability.
 
-### 남은 실패 24건 — 모두 랩 환경 요인
+### Remaining 24 Failures — All Caused by the Lab Environment
 
-| 테스트 | 건수 | 실제 메시지 | 성격 |
+| Test | Count | Actual Message | Cause |
 |---|---|---|---|
-| `VerifyFileSystemUtilization` | 8 | `overlay 60G 46G 15G 77% / - Expected: 75% Actual: 77%` | cEOS 컨테이너가 **ATD 호스트의 파일시스템을 공유** — 스위치 디스크가 아님 |
-| `VerifyMemoryUtilization` | 8 | `high memory usage - Expected: < 75% Actual: 92.59%` | 동일하게 호스트 메모리를 그대로 보고함 |
-| `VerifyLoggingErrors` | 8 | `%HARDWARE-0-SYSTEM_IDENTIFICATION_FAILED: Failed to identify this system` | cEOS-lab에 물리 하드웨어가 없어 부팅 시 항상 남는 로그 |
+| `VerifyFileSystemUtilization` | 8 | `overlay 60G 46G 15G 77% / - Expected: 75% Actual: 77%` | cEOS containers **share the ATD host filesystem**, rather than having switch disks |
+| `VerifyMemoryUtilization` | 8 | `high memory usage - Expected: < 75% Actual: 92.59%` | Likewise reports the host's memory usage directly |
+| `VerifyLoggingErrors` | 8 | `%HARDWARE-0-SYSTEM_IDENTIFICATION_FAILED: Failed to identify this system` | Always logged at boot because cEOS-lab has no physical hardware |
 
-세 항목 모두 **cEOS 컨테이너 환경 특성**이지 설정이나 패브릭 상태의 문제가 아닙니다. 실제 하드웨어
-스위치에서는 나타나지 않습니다. 건너뛴 56건도 같은 이유입니다(`VerifyEnvironmentCooling`,
-`VerifyEnvironmentPower`, `VerifyTemperature`, `VerifyInventory` 등 — 물리 센서가 없어 스킵).
+These are **cEOS container environment characteristics**, rather than configuration or fabric failures.
+They do not occur on physical switches. The 56 skipped checks have the same explanation:
+`VerifyEnvironmentCooling`, `VerifyEnvironmentPower`, `VerifyTemperature`, `VerifyInventory`, etc. require physical sensors.
 
 <br>
 
-## 7. 호스트 간 통신 검증
+## 7. Host Connectivity Validation
 
-호스트의 VLAN SVI는 각각 이름이 같은 로컬 VRF(`10`/`20`/`100`/`200`)에 있으므로 항상
-`ping vrf <n> <ip>` 형태로 실행합니다. 각 호스트 4대에서 8가지 테스트, 총 32건입니다.
+Host VLAN SVIs reside in matching local VRFs (`10`/`20`/`100`/`200`), so always use
+`ping vrf <n> <ip>`. Eight tests on each of four hosts give 32 tests total.
 
-**기대**는 이 설계대로라면 통해야 하는지(성공) 막혀야 하는지(실패)를, **결과**는 실제 ping 결과를
-가리킵니다. VRF 격리 항목은 막히는 것이 정상이므로 기대·결과가 모두 `실패`일 때 설계대로 동작한 것입니다.
+**Expected** indicates whether the design should permit or block traffic; **Result** is the actual ping
+outcome. VRF isolation works correctly when both expected and actual results are `Failure`.
 
 ### DC1 → DC2
 
-| 출발 호스트 | 테스트 | VRF → 목적지 | 수신 | 손실 | 기대 | 결과 |
+| Source Host | Test | VRF → Destination | Received | Loss | Expected | Result |
 |---|---|---|---|---|---|---|
-| `s1-host1` | → s2-host1 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → s2-host1 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → s2-host2 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.22` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → s2-host2 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.22` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → s2-host1 VLAN20 (DC간 스트레치) | `vrf 20 -> 10.20.20.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → s2-host1 VLAN20 (DC간 스트레치) | `vrf 20 -> 10.20.20.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → s2-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → s2-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → s2-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → s2-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → 로컬 anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → 로컬 anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → s2-host1 VLAN20 from VRF10 (leaf VRF A 경유) | `vrf 10 -> 10.20.20.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host2` | → s2-host1 VLAN20 from VRF10 (leaf VRF A 경유) | `vrf 10 -> 10.20.20.21` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s1-host1` | → s2-host1 VLAN200 from VRF100 (VRF 격리) | `vrf 100 -> 10.200.200.21` | 0 received | 100% packet loss | 실패 | 실패 |
-| `s1-host2` | → s2-host1 VLAN200 from VRF100 (VRF 격리) | `vrf 100 -> 10.200.200.21` | 0 received | 100% packet loss | 실패 | 실패 |
+| `s1-host1` | → s2-host1 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → s2-host1 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → s2-host2 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.22` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → s2-host2 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.22` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → s2-host1 VLAN20 (inter-DC stretch) | `vrf 20 -> 10.20.20.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → s2-host1 VLAN20 (inter-DC stretch) | `vrf 20 -> 10.20.20.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → s2-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → s2-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → s2-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → s2-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → local anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → local anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → s2-host1 VLAN20 from VRF10 (via leaf VRF A) | `vrf 10 -> 10.20.20.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host2` | → s2-host1 VLAN20 from VRF10 (via leaf VRF A) | `vrf 10 -> 10.20.20.21` | 5 received | 0% packet loss | Success | Success |
+| `s1-host1` | → s2-host1 VLAN200 from VRF100 (VRF isolation) | `vrf 100 -> 10.200.200.21` | 0 received | 100% packet loss | Failure | Failure |
+| `s1-host2` | → s2-host1 VLAN200 from VRF100 (VRF isolation) | `vrf 100 -> 10.200.200.21` | 0 received | 100% packet loss | Failure | Failure |
 
 ### DC2 → DC1
 
-| 출발 호스트 | 테스트 | VRF → 목적지 | 수신 | 손실 | 기대 | 결과 |
+| Source Host | Test | VRF → Destination | Received | Loss | Expected | Result |
 |---|---|---|---|---|---|---|
-| `s2-host1` | → s1-host1 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → s1-host1 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → s1-host2 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.12` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → s1-host2 VLAN10 (DC간 스트레치) | `vrf 10 -> 10.10.10.12` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → s1-host1 VLAN20 (DC간 스트레치) | `vrf 20 -> 10.20.20.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → s1-host1 VLAN20 (DC간 스트레치) | `vrf 20 -> 10.20.20.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → s1-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → s1-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → s1-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → s1-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → 로컬 anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → 로컬 anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → s1-host1 VLAN20 from VRF10 (leaf VRF A 경유) | `vrf 10 -> 10.20.20.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host2` | → s1-host1 VLAN20 from VRF10 (leaf VRF A 경유) | `vrf 10 -> 10.20.20.11` | 5 received | 0% packet loss | 성공 | 성공 |
-| `s2-host1` | → s1-host1 VLAN200 from VRF100 (VRF 격리) | `vrf 100 -> 10.200.200.11` | 0 received | 100% packet loss | 실패 | 실패 |
-| `s2-host2` | → s1-host1 VLAN200 from VRF100 (VRF 격리) | `vrf 100 -> 10.200.200.11` | 0 received | 100% packet loss | 실패 | 실패 |
+| `s2-host1` | → s1-host1 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → s1-host1 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → s1-host2 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.12` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → s1-host2 VLAN10 (inter-DC stretch) | `vrf 10 -> 10.10.10.12` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → s1-host1 VLAN20 (inter-DC stretch) | `vrf 20 -> 10.20.20.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → s1-host1 VLAN20 (inter-DC stretch) | `vrf 20 -> 10.20.20.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → s1-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → s1-host1 VLAN100 (New-Tenant VRF 100) | `vrf 100 -> 10.100.100.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → s1-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → s1-host1 VLAN200 (New-Tenant VRF 200) | `vrf 200 -> 10.200.200.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → local anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → local anycast GW VLAN10 | `vrf 10 -> 10.10.10.1` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → s1-host1 VLAN20 from VRF10 (via leaf VRF A) | `vrf 10 -> 10.20.20.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host2` | → s1-host1 VLAN20 from VRF10 (via leaf VRF A) | `vrf 10 -> 10.20.20.11` | 5 received | 0% packet loss | Success | Success |
+| `s2-host1` | → s1-host1 VLAN200 from VRF100 (VRF isolation) | `vrf 100 -> 10.200.200.11` | 0 received | 100% packet loss | Failure | Failure |
+| `s2-host2` | → s1-host1 VLAN200 from VRF100 (VRF isolation) | `vrf 100 -> 10.200.200.11` | 0 received | 100% packet loss | Failure | Failure |
 
-### 결과 해석
+### Interpreting the Results
 
-- **DC 간 VXLAN 스트레치가 4개 VLAN 전부에서 동작** — VLAN 10/20(테넌트 `ATD_DC`, VRF `A`)과
-  VLAN 100/200(테넌트 `New-Tenant`, VRF `100`/`200`)이 모두 0% 손실로 반대편 DC에 도달합니다.
-  Lab 2(Border Leaf) + Lab 3(EVPN Gateway) + Lab 4(New-Tenant)가 함께 성립해야 나오는 결과입니다.
-- **VRF 격리가 실제로 동작** — VRF `100`에서 VRF `200` 대역(`10.200.200.x`)으로 보낸 4건은
-  100% 손실입니다. 이건 **의도된 실패**로, 사전 검증 단계에서 Batfish가
-  "VRF 100 라우팅 테이블에 10.200.200.0/24 경로 없음"이라고 계산했던 것과 정확히 일치합니다.
-- **VRF 10 → VLAN 20은 성공** — 호스트에서는 VRF가 분리되어 있지만 leaf 쪽에서는 VLAN 10/20이
-  같은 VRF `A`를 공유하므로, leaf를 경유해 도달합니다. VLAN 100/200과 대비되는 지점입니다.
+- **Cross-DC VXLAN stretch works for all four VLANs:** VLANs 10/20 (`ATD_DC`, VRF `A`) and
+  VLANs 100/200 (`New-Tenant`, VRFs `100`/`200`) all reach the opposite DC with 0% loss.
+  This requires Lab 2 (Border Leafs), Lab 3 (EVPN Gateway), and Lab 4 (New-Tenant) to work together.
+- **VRF isolation works:** all four tests from VRF `100` to VRF `200` addresses (`10.200.200.x`)
+  show 100% loss. This **expected failure** matches Batfish's pre-deployment finding:
+  "No route to 10.200.200.0/24 in the VRF 100 routing table."
+- **VRF 10 → VLAN 20 succeeds:** host VRFs are separate, but VLANs 10/20 share leaf VRF `A`,
+  allowing communication through the leaf. This differs from VLANs 100/200.
 
 <br>
 
-## 8. Lab 6 — Connectivity Monitor 동작 확인
+## 8. Lab 6 — Verify Connectivity Monitor Operation
 
-배포 전 Batfish가 `프로브 경로 s1-leaf1 → s2-host2 : 10.255.10.14 → 10.10.10.22 ACCEPTED`로
-계산했던 프로브가, 실제 장비에서도 그대로 동작합니다.
+The probe Batfish predicted as `Probe path s1-leaf1 → s2-host2: 10.255.10.14 → 10.10.10.22 ACCEPTED`
+also works on actual devices.
 
 ```
 $ ansible -i sites/dc1/inventory.yml s1-leaf1 -m arista.eos.eos_command \
@@ -415,44 +415,44 @@ IP Address  Local Interface   Latency   Jitter Packet Loss Probe Error
 10.10.10.11 Loopback210     10.954 ms 0.577 ms          0% n/a
 ```
 
-`Local Interface`가 `Loopback210`으로 잡혀 있다는 것은 Lab 6에서 만든 leaf 전용 소스 주소와
-`virtual_source_nat_vrfs`가 의도대로 동작한다는 뜻이고, 양방향 모두 `Packet Loss 0%`입니다.
+`Local Interface` showing `Loopback210` confirms that the dedicated per-leaf source address and
+`virtual_source_nat_vrfs` from Lab 6 work as intended. Both directions show `Packet Loss 0%`.
 
 <br>
 
-## 9. 검사기 자가 진단
+## 9. Validator Self-Tests
 
-"전부 PASS"가 의미 있으려면 검사기가 실제로 고장을 잡을 수 있어야 합니다. 정상 스냅샷을 복제해
-사본에만 고장을 주입하고 확인한 결과입니다(`make preflight_selftest`).
+An all-PASS result is meaningful only if the checker can detect faults. These results come from
+cloning a valid snapshot and injecting faults into the copies only (`make preflight_selftest`).
 
-| 주입한 고장 | 결과 |
+| Injected Fault | Result |
 |---|---|
-| Border Leaf에서 원격 EVPN 피어링/`domain remote` 제거 | ✔ Lab 3 두 항목 FAIL — "DC 간 brdr↔brdr EVPN 세션 없음 (evpn_gateway 블록 주석 해제 필요)" |
-| DCI 방향 P2P 링크 한쪽 MTU만 9214 → 1500 | ✔ L3 링크 MTU FAIL — 1개 링크 불일치 |
-| 서로 다른 leaf에 같은 Loopback0 주소 부여 | ✔ 중복 IP FAIL + 연쇄로 BGP 세션 4개 FAIL |
-| DCI core 간 링크 하나 shutdown | ✔ BGP 세션 수립 FAIL 2건 (호환성은 PASS 유지). VTEP 도달성은 여전히 PASS이며 경로 수가 32→16으로 줄어, **이중화가 실제로 동작함**이 확인됨 |
+| Remove remote EVPN peering/`domain remote` from Border Leafs | ✔ Two Lab 3 checks FAIL — "No inter-DC brdr↔brdr EVPN sessions (uncomment the evpn_gateway block)" |
+| Lower MTU from 9214 to 1500 on one end of a DCI P2P link | ✔ L3 link MTU FAIL — 1 mismatched link |
+| Assign the same Loopback0 address to different leafs | ✔ Duplicate IPs FAIL + 4 BGP session failures as a consequence |
+| Shut down one inter-core DCI link | ✔ 2 BGP establishment failures (compatibility still PASS). VTEP reachability stays PASS while paths drop from 32 to 16, confirming **redundancy works** |
 
 
 <br>
 
-## 10. 추가 시나리오 — Edge에서 DC 간 통신을 끊고, 누가 잡아내는지 비교
+## 10. Additional Scenario — Break Inter-DC Connectivity at the Edge and Compare Detection
 
-앞의 9절까지가 "정상 상태를 확인한 기록"이라면, 이 절은 **일부러 장애를 만들어 각 도구의 탐지 능력을
-비교한 기록**입니다. 실제 랩에 적용했다가 원상 복구까지 마쳤습니다.
+Sections 1–9 verified a healthy network. This section **deliberately injects a fault and compares each
+tool's detection ability**. The fault was applied to the actual lab and fully reverted afterward.
 
-### 시나리오 설계
+### Scenario Design
 
-DC 간 통신에서 가장 찾기 어려운 장애는 **제어 평면은 멀쩡한데 데이터 평면만 죽는** 경우입니다.
-이 패브릭에서 두 평면은 서로 다른 주소를 씁니다.
+A particularly difficult inter-DC failure is **a healthy control plane with a broken data plane**.
+The two planes use different addresses in this fabric.
 
-| | 쓰는 주소 | 값 |
+| | Address Used | Value |
 |---|---|---|
-| EVPN 피어링 (제어 평면) | `Loopback0` — 라우터 ID | `10.1.0.2` ↔ `10.1.0.102` |
-| VXLAN 캡슐화 (데이터 평면) | `Loopback1` — VTEP | `10.1.1.2` ↔ `10.1.1.102` |
+| EVPN peering (control plane) | `Loopback0` — router ID | `10.1.0.2` ↔ `10.1.0.102` |
+| VXLAN encapsulation (data plane) | `Loopback1` — VTEP | `10.1.1.2` ↔ `10.1.1.102` |
 
-Edge(Border Leaf)를 무대로 삼은 이유는 DC 간 트래픽이 반드시 여기를 지나기 때문입니다. Lab 3의
-EVPN Gateway가 경로를 재발신하므로, DC1 leaf가 보는 DC2 호스트의 next-hop은 DC2 leaf가 아니라
-**자기 DC의 Border Leaf VTEP**입니다.
+The edge (Border Leafs) was chosen because all inter-DC traffic crosses it. Lab 3 EVPN Gateways
+re-originate routes, so DC1 leafs see **their own DC's Border Leaf VTEP** as next hop for DC2 hosts,
+rather than the actual DC2 leaf.
 
 ```
 $ ansible -i sites/dc1/inventory.yml s1-leaf1 -m arista.eos.eos_command \
@@ -463,14 +463,14 @@ $ ansible -i sites/dc1/inventory.yml s1-leaf1 -m arista.eos.eos_command \
                                        10.1.1.2      ...  65000 65099 65199 65100 65102 i
 ```
 
-`10.10.10.22`는 DC2의 `s2-host2`인데 next-hop이 `10.1.1.2`(DC1 Border Leaf VTEP)입니다.
-그 Border Leaf가 다시 `10.1.1.102`(DC2 Border Leaf VTEP)로 캡슐화해 DCI를 건넙니다.
-따라서 **Edge에서 `10.1.1.102` 한 주소만 막으면** DC1 ↔ DC2 전체가 끊깁니다.
+`10.10.10.22` is DC2's `s2-host2`, but its next hop is `10.1.1.2` (DC1 Border Leaf VTEP).
+That Border Leaf re-encapsulates toward `10.1.1.102` (DC2 Border Leaf VTEP) across the DCI.
+Thus, **blocking only `10.1.1.102` at the edge** breaks all DC1 ↔ DC2 connectivity.
 
-### 장애 주입 — `group_vars` 한 줄
+### Fault Injection — One Route in `group_vars`
 
-Border Leaf는 AVD 관리 장비이므로 장비를 직접 건드리지 않고 AVD 입력을 수정했습니다
-(`sites/dc1/group_vars/dc1_fabric.yml`의 `BrdrLeafs` 블록, 평소에는 주석 상태로 준비되어 있음).
+Because Border Leafs are AVD-managed, the AVD input was changed rather than editing devices directly:
+the `BrdrLeafs` block in `sites/dc1/group_vars/dc1_fabric.yml`, normally prepared as a commented example.
 
 ```yaml
       structured_config:
@@ -486,18 +486,18 @@ ip route 0.0.0.0/0 192.168.0.1
 ip route 10.1.1.102/32 Null0
 ```
 
-> AVD 6.0.0부터 `destination_address_prefix`가 `prefix`로 바뀌어, 예전 키로 쓰면 `make build_dc1`이
-> 스키마 검증 단계에서 바로 실패합니다 — 실제로 이 시나리오를 만들면서 겪은 오류입니다.
+> AVD 6.0.0 renamed `destination_address_prefix` to `prefix`. The old key causes schema validation
+> to fail during `make build_dc1`; this error was encountered while preparing the scenario.
 
-### 배포 전 — Batfish 결과
+### Before Deployment — Batfish Results
 
 ```
 $ make preflight
 
-[공통 검사]
-  [✔] BGP 세션 호환성          176개 세션 모두 UNIQUE_MATCH
-  [✔] BGP 세션 수립(모델)       176개 세션 모두 ESTABLISHED            <- 제어 평면은 멀쩡
-  [✘] VTEP 간 도달성          VTEP 6개 중 도달 불가 조합 6건 — VXLAN 터널 단절
+[Common checks]
+  [✔] BGP session compatibility        All 176 sessions UNIQUE_MATCH
+  [✔] BGP session establishment (model) All 176 sessions ESTABLISHED           <- Control plane healthy
+  [✘] VTEP reachability                6 unreachable combinations among 6 VTEPs — VXLAN tunnels broken
         s1-brdr1 10.1.1.2  → 10.1.1.102: NULL_ROUTED (s1-brdr1)
         s1-brdr2 10.1.1.2  → 10.1.1.102: NULL_ROUTED (s1-brdr2)
         s1-leaf1 10.1.1.14 → 10.1.1.102: NO_ROUTE (s1-leaf1)
@@ -505,25 +505,25 @@ $ make preflight
         s1-leaf3 10.1.1.15 → 10.1.1.102: NO_ROUTE (s1-leaf3)
         s1-leaf4 10.1.1.15 → 10.1.1.102: NO_ROUTE (s1-leaf4)
 
-[Lab 3 시나리오 검사]
-  [✔] EVPN Gateway 원격 피어링   DC 간 EBGP_MULTIHOP EVPN 세션 8개 수립   <- 여기도 멀쩡
-  [✔] VTEP 간 언더레이 도달성      s1-leaf1 → s2-leaf1 경로 32개 ACCEPTED   <- leaf↔leaf는 살아 있음
+[Lab 3 scenario checks]
+  [✔] EVPN Gateway remote peering       8 inter-DC EBGP_MULTIHOP EVPN sessions established  <- Also healthy
+  [✔] Inter-VTEP underlay reachability  s1-leaf1 → s2-leaf1 has 32 ACCEPTED paths           <- Leaf↔leaf still reachable
 
 PASS 27 / FAIL 1 / WARN 0 / SKIP 0
 ```
 
-- **Edge에서는 `NULL_ROUTED`, leaf에서는 `NO_ROUTE`** — 하나의 원인이 위치에 따라 다른 증상으로
-  나타납니다. Edge는 정적 경로가 Null0으로 흘려보내고, leaf는 Edge가 그 경로를 더 이상 언더레이로
-  광고하지 않아 아예 경로가 없습니다.
-- **BGP 검사 세 개는 전부 통과** — 실제로도 세션은 정상이므로 올바른 판정입니다. 제어 평면만 보는
-  검사로는 원리적으로 찾을 수 없는 장애라는 뜻입니다.
-- **Lab 3의 leaf↔leaf VTEP 검사도 통과** — `10.1.1.114`(DC2 leaf VTEP)로 가는 경로는 막지 않았기
-  때문입니다. 대표 경로 하나만 확인하는 방식으로는 부족하고 **모든 VTEP 조합**을 봐야 한다는 것이
-  이 시나리오를 만들면서 확인된 부분이고, 공통 검사에 `VTEP 간 도달성`을 추가한 이유입니다.
+- **`NULL_ROUTED` at the edge, `NO_ROUTE` at leafs:** one cause produces location-dependent symptoms.
+  The edge discards traffic via its Null0 static route, while leafs have no route because the edge
+  no longer advertises it into the underlay.
+- **All three BGP checks pass:** sessions really are healthy, so this is correct. Control-plane-only
+  checks cannot detect this kind of fault.
+- **Lab 3's leaf↔leaf VTEP check also passes:** the route to `10.1.1.114` (DC2 leaf VTEP) was not blocked.
+  The scenario demonstrated why checking one representative path is insufficient and **all VTEP
+  combinations** must be checked, motivating the common `VTEP reachability` check.
 
-### 배포 후 — 다른 도구들의 반응
+### After Deployment — Other Tools' Responses
 
-그대로 배포했을 때 무슨 일이 벌어지는지까지 확인했습니다.
+The fault was then deployed to observe the operational results.
 
 ```
 $ make deploy_dc1_eapi
@@ -533,8 +533,8 @@ changed: [s1-brdr2]
 {"anta_tests_summary": {"tests_failed": 26, "tests_passed": 170, "tests_skipped": 56, "total_tests": 252}}
 ```
 
-ANTA 실패 건수는 정상일 때(24건)보다 2건 늘었는데, 늘어난 것은 `VerifyRunningConfigDiffs`
-— running-config와 startup-config의 차이일 뿐 장애 탐지가 아닙니다.
+ANTA reported two more failures than the healthy baseline of 24. Both were `VerifyRunningConfigDiffs`,
+which report running/startup configuration differences rather than detecting the outage.
 
 ```
 s1-brdr1 -> ['--- flash:/startup-config
@@ -543,7 +543,7 @@ s1-brdr1 -> ['--- flash:/startup-config
              +ip route 10.1.1.102/32 Null0']
 ```
 
-프로토콜 검사는 전부 통과합니다.
+All protocol checks pass.
 
 ```
 s1-brdr1  VerifyBGPPeerSession      success
@@ -552,7 +552,7 @@ s1-leaf1  VerifyBGPPeerSession      success
 s1-leaf1  VerifyVxlanConfigSanity   success
 ```
 
-EVPN 세션도 정상으로 보입니다 — 경로도 51개씩 주고받고 있습니다.
+EVPN sessions also appear healthy, exchanging 51 routes each.
 
 ```
 $ ansible -i sites/dc1/inventory.yml s1-brdr1 -m arista.eos.eos_command \
@@ -563,19 +563,19 @@ $ ansible -i sites/dc1/inventory.yml s1-brdr1 -m arista.eos.eos_command \
   s2-brdr2      10.1.0.104  4 65199       317     303 01:50:19 Estab   51
 ```
 
-그런데 호스트 통신은 전부 끊겨 있습니다.
+Yet all inter-DC host connectivity is broken.
 
-| 테스트 | VRF → 목적지 | 수신 | 손실 |
+| Test | VRF → Destination | Received | Loss |
 |---|---|---|---|
 | → s2-host1 VLAN10 | `vrf 10 -> 10.10.10.21` | 0 received | 100% packet loss |
 | → s2-host2 VLAN10 | `vrf 10 -> 10.10.10.22` | 0 received | 100% packet loss |
 | → s2-host1 VLAN20 | `vrf 20 -> 10.20.20.21` | 0 received | 100% packet loss |
 | → s2-host1 VLAN100 | `vrf 100 -> 10.100.100.21` | 0 received | 100% packet loss |
 | → s2-host1 VLAN200 | `vrf 200 -> 10.200.200.21` | 0 received | 100% packet loss |
-| → 로컬 anycast GW | `vrf 10 -> 10.10.10.1` | 5 received | **0% packet loss** |
+| → Local anycast GW | `vrf 10 -> 10.10.10.1` | 5 received | **0% packet loss** |
 
-마지막 줄이 중요합니다 — DC **내부** 통신은 멀쩡하고 DC **간** 통신만 죽었습니다. 원인은 Edge의
-라우팅 테이블 한 줄입니다.
+The final row matters: **intra-DC** connectivity works, while **inter-DC** traffic fails.
+The cause is one route in the edge routing table.
 
 ```
 s1-brdr1# show ip route 10.1.1.102
@@ -583,10 +583,10 @@ s1-brdr1# show ip route 10.1.1.102
            directly connected, Null0
 ```
 
-### 원상 복구
+### Recovery
 
-`group_vars`의 주석을 되돌려 재빌드하고, 이미 배포된 장비에서는 정적 경로를 명시적으로 제거했습니다
-— `eos_config`는 없는 줄을 추가할 뿐 남은 줄을 지우지 않기 때문입니다.
+The comments in `group_vars` were restored and configurations rebuilt. The static route was explicitly
+removed from devices because `eos_config` adds missing lines without removing stale ones.
 
 ```
 $ ansible -i sites/dc1/inventory.yml s1-brdr1,s1-brdr2 \
@@ -600,40 +600,40 @@ s1-brdr1# show ip route 10.1.1.102
            via 172.16.255.3, Ethernet5
 ```
 
-BGP가 학습한 ECMP 경로로 돌아왔고, 호스트 통신 32건도 7절과 동일하게 복구되었습니다
-(성공 28건 0% 손실 + VRF 격리 4건 100% 손실).
+BGP-learned ECMP paths returned, and all 32 host tests returned to the section 7 results:
+28 successes with 0% loss and 4 expected VRF isolation failures with 100% loss.
 
-### 도구별 탐지 결과
+### Detection Results by Tool
 
-| 도구 | 시점 | 탐지 |
+| Tool | Stage | Detection |
 |---|---|---|
-| **Batfish `VTEP 간 도달성`** | 배포 전 | **탐지** — 원인 위치(`s1-brdr1` Null0)까지 지목 |
-| Batfish BGP 검사 (호환성/수립) | 배포 전 | 미탐지 — 176개 세션 전부 정상 판정 (실제로도 정상) |
-| Batfish Lab 3 leaf↔leaf VTEP 경로 | 배포 전 | 미탐지 — 막지 않은 경로만 확인했기 때문 |
-| ANTA `VerifyBGPPeerSession` | 배포 후 | 미탐지 — 통과 |
-| ANTA `VerifyVxlanConfigSanity` | 배포 후 | 미탐지 — 통과 |
-| `show bgp evpn summary` | 배포 후 | 미탐지 — `Estab`, 경로 51개 수신 |
-| 호스트 `ping` | 배포 후 | 탐지 — 100% 손실. 다만 **이미 장애가 난 뒤** |
+| **Batfish `VTEP reachability`** | Before deployment | **Detected**, including cause/location (`s1-brdr1` Null0) |
+| Batfish BGP compatibility/establishment | Before deployment | Missed — all 176 sessions reported healthy (correctly) |
+| Batfish Lab 3 leaf↔leaf VTEP paths | Before deployment | Missed — checked only an unaffected path |
+| ANTA `VerifyBGPPeerSession` | After deployment | Missed — passed |
+| ANTA `VerifyVxlanConfigSanity` | After deployment | Missed — passed |
+| `show bgp evpn summary` | After deployment | Missed — `Estab`, 51 received routes |
+| Host `ping` | After deployment | Detected — 100% loss, but **after the outage occurred** |
 
-제어 평면만 보는 검사는 이 장애에 대해 원리적으로 침묵합니다. 데이터 평면 경로를 직접 계산하는
-검사만이 배포 전에 잡을 수 있고, 그것이 Batfish를 파이프라인에 넣는 이유입니다.
+Control-plane-only checks have no evidence of this fault. A check that calculates data plane paths
+detects it before deployment; this is why Batfish belongs in the pipeline.
 
 <br>
 
-## 11. 결론
+## 11. Conclusions
 
-1. **사전 검증은 실효가 있습니다.** 배포 전에 24대 설정을 통째로 시뮬레이션해 BGP 176개 세션의
-   수립 가능성, DC 간 VTEP 경로, VRF 격리, MTU 정합, 중복 IP를 전부 확인했고, 결과는 배포 후
-   ANTA·실제 ping과 일치했습니다.
-2. **사전 검증이 배포 확인을 대체하지는 않습니다.** DCI core 4대가 실제로는 배포되지 않은 상태였고,
-   이건 설정 파일만 보는 Batfish로는 원리적으로 알 수 없는 문제였습니다(ANTA가 잡음).
-3. **두 도구의 판정이 서로를 검증합니다.** Batfish가 "VRF 100에는 10.200.200.0/24 경로가 없다"고
-   계산한 것과 실제 ping이 100% 손실인 것, Batfish가 "프로브 경로 ACCEPTED"라고 한 것과
-   `show monitor connectivity`가 `0% loss`인 것이 각각 맞아떨어졌습니다.
-4. **랩 환경 요인은 분리해서 봐야 합니다.** ANTA 실패 24건은 전부 cEOS 컨테이너 특성
-   (호스트 파일시스템/메모리 공유, 물리 하드웨어 부재)이며 패브릭 상태와 무관합니다.
-5. **제어 평면 검사만으로는 부족합니다.** §10에서 Edge에 VTEP 블랙홀을 넣자 BGP·EVPN 세션과 ANTA는
-   모두 정상을 보고했지만 DC 간 통신은 완전히 끊겼습니다. 데이터 평면 경로를 직접 계산하는
-   `VTEP 간 도달성` 검사만이 배포 전에 이를 잡아냈습니다.
+1. **Preflight is effective.** Before deployment, all 24 device configurations were simulated to verify
+   establishment of 176 BGP sessions, inter-DC VTEP paths, VRF isolation, MTU consistency, and duplicate IPs.
+   Predictions matched post-deployment ANTA and actual ping results.
+2. **Preflight does not replace deployment verification.** Four DCI cores had not been configured,
+   which configuration-only analysis could not detect. ANTA caught the omission.
+3. **The tools validate each other's findings.** Batfish predicted no route to `10.200.200.0/24` in VRF 100,
+   matching actual 100% ping loss. Its `ACCEPTED` probe paths matched
+   `show monitor connectivity` showing `0% loss`.
+4. **Separate lab environment effects from fabric issues.** All 24 remaining ANTA failures came from
+   cEOS container characteristics: shared host filesystem/memory and absent physical hardware.
+5. **Control plane checks alone are insufficient.** In §10, an edge VTEP blackhole left BGP/EVPN sessions
+   and ANTA checks healthy while inter-DC connectivity failed completely. Only the data plane
+   `VTEP reachability` check detected this before deployment.
 
-관련 문서: [Batfish 사전 검증 가이드](batfish-preflight-guide.md) · [EVPN VXLAN 랩](evpn-vxlan-labs.md)
+Related documents: [Batfish Preflight Guide](batfish-preflight-guide.md) · [EVPN VXLAN Labs](evpn-vxlan-labs.md)

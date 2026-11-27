@@ -1,0 +1,22 @@
+{
+    "name": "AVD with Codex",
+    "image": "arista-avd-codex:python3.14-avd-v6.5.0-arm64",
+    "overrideCommand": false,
+    "remoteUser": "avd",
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},type=bind,consistency=cached",
+    "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+    "containerEnv": {
+        "AI_PROXY_CLUSTER": "infra"
+    },
+    "mounts": [
+        "source=${localEnv:HOME}/.ssh,target=/home/avd/.ssh,type=bind,consistency=cached",
+        "source=${localEnv:HOME}/.ai-proxy-api-key,target=/mnt/host-ai-proxy-api-key,type=bind,readonly,consistency=cached",
+        "source=${localEnv:HOME}/.codex/config.toml,target=/mnt/host-codex-config.toml,type=bind,readonly,consistency=cached",
+        "source=${localEnv:HOME}/.local/bin/ai_tool_wrapper.py,target=/mnt/host-ai-tool-wrapper.py,type=bind,readonly,consistency=cached"
+    ],
+    "customizations": {
+        "vscode": {
+            "extensions": ["openai.chatgpt", "ms-python.python"]
+        }
+    }
+}

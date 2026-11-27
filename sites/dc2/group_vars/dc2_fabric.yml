@@ -1,7 +1,7 @@
 ---
 # DC2 fabric vars
 
-# CloudVision Topology 뷰용 device tag 자동 생성 (topology_hint_type/fabric/datacenter/rack)
+# Automatically generate device tags for the CloudVision Topology view (topology_hint_type/fabric/datacenter/rack)
 generate_cv_tags:
   topology_hints: true
 

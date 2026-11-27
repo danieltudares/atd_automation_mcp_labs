@@ -1,13 +1,13 @@
-"""Batfish 스냅샷 빌더 + 세션 헬퍼.
+"""Batfish snapshot builder and session helpers.
 
-이 저장소의 설정 소스는 세 갈래다:
-  1. AVD가 생성한 fabric 설정      sites/dc{n}/intended/configs/*.cfg   (완전한 running-config)
-  2. DCI core 정적 설정            sites/dc{n}/dci_configs/*.cfg        (부분 설정 조각)
-  3. 서버 엔드포인트 정적 설정      sites/dc{n}/host_configs/*.cfg       (부분 설정 조각)
+This repository has three configuration sources:
+  1. AVD-generated fabric configurations   sites/dc{n}/intended/configs/*.cfg   (complete running-config)
+  2. Static DCI core configurations        sites/dc{n}/dci_configs/*.cfg        (partial configuration snippets)
+  3. Static server endpoint configurations sites/dc{n}/host_configs/*.cfg       (partial configuration snippets)
 
-2/3번은 eos_config로 밀어넣는 "조각"이라 hostname 줄이 없다. Batfish는 설정 파일마다
-hostname을 요구하므로 스냅샷을 만들 때 파일명 기준으로 hostname 줄을 붙여 정규화한다.
-원본 파일은 건드리지 않는다.
+Sources 2/3 are snippets pushed through eos_config and have no hostname line. Batfish requires
+a hostname in each configuration, so snapshot creation normalizes them by adding it from the filename.
+The original files are never modified.
 """
 
 from __future__ import annotations
@@ -20,14 +20,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SNAPSHOT_ROOT = REPO / "batfish" / "snapshots"
 
-# description에서 대향 장비/인터페이스를 뽑아내는 패턴.
-# AVD가 붙이는 P2P_s1-spine1_Ethernet2 / MLAG_s1-leaf2_Ethernet1 / SERVER_s1-host1_Ethernet1 과
-# 정적 설정이 쓰는 P2P_LINK_TO_s1-brdr1_Ethernet4 / DCI_P2P_LINK_TO_s2-core1_Ethernet4 /
-# PortChan1_s1-leaf1_Ethernet4 를 모두 커버한다.
+# Extract remote device/interface names from descriptions.
+# Covers AVD's P2P_s1-spine1_Ethernet2 / MLAG_s1-leaf2_Ethernet1 / SERVER_s1-host1_Ethernet1,
+# as well as static configurations using P2P_LINK_TO_s1-brdr1_Ethernet4 / DCI_P2P_LINK_TO_s2-core1_Ethernet4 /
+# PortChan1_s1-leaf1_Ethernet4.
 PEER_RE = re.compile(r"(s[12]-[a-z0-9]+)_(Ethernet[\d/]+)\s*$", re.IGNORECASE)
 
-# description이 없어 자동 추출이 불가능한 물리 링크 (core1 <-> core2 포트채널 멤버).
-# 설정상 channel-group 16 으로만 표현되어 있어 대향 정보가 파일 어디에도 없다.
+# Physical links that cannot be inferred automatically because descriptions are absent (core1 <-> core2 port-channel members).
+# The configurations contain only channel-group 16, with no remote endpoint information anywhere in the files.
 L1_OVERRIDES = [
     ("s1-core1", "Ethernet1", "s1-core2", "Ethernet1"),
     ("s1-core1", "Ethernet6", "s1-core2", "Ethernet6"),
@@ -41,17 +41,17 @@ DC_SOURCES = {
 }
 
 
-# EOS `show running-config`의 첫 줄. Batfish는 이 헤더가 없으면 설정을 Cisco IOS로 오탐하고
-# `vrf instance`, `neighbor X peer group Y` 같은 EOS 전용 문법을 전부 파싱하지 못한다.
+# First line of EOS `show running-config`. Without this header, Batfish misidentifies the configuration
+# as Cisco IOS and cannot parse EOS-specific syntax such as `vrf instance` or `neighbor X peer group Y`.
 EOS_HEADER = "! device: {hostname} (cEOS-lab, EOS-4.36.0F)\n!\n"
 
 
 def _normalize(text: str, hostname: str) -> str:
-    """Batfish가 파싱할 수 있도록 설정을 정규화한다 (원본 파일은 건드리지 않는다)."""
+    """Normalize configurations for Batfish parsing without modifying the original files."""
     if not re.search(r"^hostname\s+\S+", text, re.MULTILINE):
         text = f"hostname {hostname}\n!\n" + text
     text = EOS_HEADER.format(hostname=hostname) + text
-    # 'interface ethernet1' / 'interface port-channel 16' 같은 소문자·띄어쓰기 표기를 EOS 표준형으로
+    # Normalize lowercase/spaced forms such as 'interface ethernet1' / 'interface port-channel 16' to standard EOS syntax.
     text = re.sub(r"^interface ethernet\s*", "interface Ethernet", text, flags=re.MULTILINE)
     text = re.sub(r"^interface port-channel\s*", "interface Port-Channel", text, flags=re.MULTILINE)
     text = re.sub(r"^interface vlan\s*", "interface Vlan", text, flags=re.MULTILINE)
@@ -59,11 +59,11 @@ def _normalize(text: str, hostname: str) -> str:
 
 
 def _iter_interfaces(text: str):
-    """(interface 이름, 블록 내부 줄들) 을 순회한다.
+    """Iterate over (interface name, lines inside the block).
 
-    AVD가 만든 설정은 인터페이스 하위 명령을 들여쓰지만, 손으로 관리하는 dci_configs/
-    host_configs의 조각 설정은 들여쓰기가 없다. 그래서 "들여쓰기 여부"로 블록 끝을 판단할 수
-    없고, 다음 stanza(interface/router/vlan/vrf/hostname)가 시작될 때만 블록을 닫는다.
+    AVD-generated configurations indent interface subcommands, but handwritten snippets in
+    dci_configs/host_configs do not. Indentation therefore cannot mark the end of a block;
+    close it only when the next stanza (interface/router/vlan/vrf/hostname) starts.
     """
     block_start = re.compile(r"^(interface|router|vlan|vrf|hostname)\b", re.IGNORECASE)
     current = None
@@ -82,7 +82,7 @@ def _iter_interfaces(text: str):
 
 
 def build_layer1(config_dir: Path) -> dict:
-    """설정 파일의 인터페이스 description에서 물리 토폴로지를 역산한다."""
+    """Infer the physical topology from interface descriptions in configuration files."""
     edges = []
     seen = set()
 
@@ -129,7 +129,7 @@ def build_layer1(config_dir: Path) -> dict:
 
 
 def build_snapshot(name: str, dcs: list[str]) -> Path:
-    """스냅샷 디렉토리(configs/ + batfish/layer1_topology.json)를 만들고 경로를 돌려준다."""
+    """Create a snapshot directory (configs/ + batfish/layer1_topology.json) and return its path."""
     snap = SNAPSHOT_ROOT / name
     if snap.exists():
         shutil.rmtree(snap)
@@ -155,7 +155,7 @@ def build_snapshot(name: str, dcs: list[str]) -> Path:
 
 
 def anycast_ips() -> set[str]:
-    """`ip address virtual` / `ip virtual-router address` 로 선언된 anycast 주소 집합."""
+    """Return anycast addresses declared with `ip address virtual` / `ip virtual-router address`."""
     ips = set()
     for dc, rels in DC_SOURCES.items():
         for rel in rels:
@@ -172,7 +172,7 @@ def anycast_ips() -> set[str]:
 
 
 def mlag_pairs() -> dict[str, str]:
-    """MLAG 피어 관계를 설정의 `description MLAG_<peer>_...`에서 역산한다."""
+    """Infer MLAG peers from `description MLAG_<peer>_...` in configurations."""
     pairs: dict[str, str] = {}
     for rels in DC_SOURCES.values():
         for rel in rels:
@@ -187,7 +187,7 @@ def mlag_pairs() -> dict[str, str]:
 
 
 def vtep_source_interfaces() -> dict[str, str]:
-    """장비별 VXLAN source-interface (보통 Loopback1)."""
+    """Return each device's VXLAN source-interface (usually Loopback1)."""
     out: dict[str, str] = {}
     for rels in DC_SOURCES.values():
         for rel in rels:

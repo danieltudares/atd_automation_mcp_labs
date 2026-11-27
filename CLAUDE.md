@@ -68,8 +68,7 @@ All commands run from the repo root and take `-i sites/dc{1,2}/inventory.yml` im
   (CVP) — deploy the s{1,2}-core1/core2 DCI routers from **static** configs in `sites/dc{n}/dci_configs/`.
 - `make deploy_dc1_host_cvp` / `make deploy_dc2_host_cvp` — deploy the s{1,2}-host1/host2 dual-homed server
   endpoints from **static** configs in `sites/dc{n}/host_configs/`.
-- Initial bring-up order: DCI configs → `build_dc{n}` → `deploy_dc{n}_cvp` → host configs (see README "초기
-  설정 빌드 및 배포" for the full numbered sequence).
+- Initial bring-up order: DCI configs → `build_dc{n}` → `deploy_dc{n}_cvp` → host configs (see README "Initial Configuration Build and Deployment" for the full numbered sequence).
 - `make bf_install` / `make bf_start` / `make bf_stop` / `make bf_status` — manage the local Batfish service
   (see "Pre-deploy validation with Batfish" below).
 - `make preflight` (or `preflight_dc1` / `preflight_dc2`) — run `batfish/preflight.py`: builds a Batfish snapshot
@@ -252,4 +251,4 @@ connects to a device, so it is safe to run against a live fabric. The non-obviou
   `connection: local` and call CVP's own API instead.
 - `ansible.cfg` points `collections_paths` at `../ansible-cvp:../ansible-avd:...` — the AVD/CVP collections are
   expected to live as siblings of this repo under `labfiles/`, not just in the default Galaxy install path.
-- README.md is maintained in Korean.
+- README.md is maintained in English.

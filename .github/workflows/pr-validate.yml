@@ -1,11 +1,11 @@
-# PR 검증 (1단계) — GitHub 호스티드 러너에서만 실행되며 ATD 랩에는 접속하지 않는다.
-#   build   : AVD 6.5.0 오프라인 빌드 → 커밋된 intended/documentation과 일치하는지(drift) 확인
-#             + 장비 config diff를 PR 요약(Job Summary)에 표시
-#   batfish : 생성된 config로 Batfish preflight(라우팅/ACL 정적 분석) + selftest
-#   avd-next: (참고용, 실패해도 PR을 막지 않음) 최신 AVD로 빌드했을 때 config가 어떻게 바뀌는지
+# PR validation (stage 1) — runs only on GitHub-hosted runners; never connects to the ATD lab.
+#   build   : AVD 6.5.0 offline build → compare against committed intended/documentation outputs (drift)
+#             + show device configuration diffs in the PR Job Summary
+#   batfish : Batfish preflight (static routing/ACL analysis) + selftest on generated configurations
+#   avd-next: (advisory; failure does not block the PR) show configuration changes with the latest AVD
 #
-# 공개 저장소이므로 pull_request 트리거 + contents: read 권한만 사용하고, 비밀값은 전혀 쓰지 않는다.
-# 랩 배포(2단계)는 별도 워크플로/셀프호스티드 러너에서 승인 후에만 돈다.
+# Public repository: use the pull_request trigger with contents: read only, and no secrets.
+# Lab deployment (stage 2) runs in a separate workflow/on a self-hosted runner only after approval.
 name: pr-validate
 
 on:
@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # config diff 요약에 base 브랜치 이력이 필요
+          fetch-depth: 0   # The configuration diff summary needs base branch history
 
       - uses: actions/setup-python@v5
         with:
@@ -73,9 +73,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # pybatfish는 서버 빌드와 같은 버전이어야 하는데, 이미지 안 휠은 설치 후 삭제되고
-      # PyPI에도 같은 빌드가 없다. 그래서 이미지에 이미 설치된 pybatfish(파이썬 3.14)로
-      # 저장소를 마운트해 컨테이너 안에서 preflight를 돌린다.
+      # pybatfish must match the server build, but the image's wheel is deleted after installation
+      # and the same build is not available on PyPI. Mount the repository into the container
+      # and run preflight with the preinstalled pybatfish (Python 3.14).
       - name: Start Batfish (${{ env.BATFISH_TAG }})
         run: |
           docker run -d --name batfish -p 9996:9996 -p 9997:9997 \
@@ -97,7 +97,7 @@ jobs:
       - name: Report to summary
         if: always()
         run: |
-          [ -f batfish-report.md ] && cat batfish-report.md >> "$GITHUB_STEP_SUMMARY" || echo "리포트 없음" >> "$GITHUB_STEP_SUMMARY"
+          [ -f batfish-report.md ] && cat batfish-report.md >> "$GITHUB_STEP_SUMMARY" || echo "No report available" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -123,9 +123,9 @@ jobs:
           ver=$(python3 -c "import pyavd; print(pyavd.__version__)")
           ./ci/offline_build.sh --no-check
           {
-            echo "## 최신 AVD(${ver})로 빌드 시 config 변화 (참고용)"
+            echo "## Configuration changes when built with the latest AVD (${ver}) (advisory)"
             if git diff --quiet -- sites/*/intended/configs; then
-              echo "변화 없음 — ${ver}로 올려도 장비 config는 동일합니다."
+              echo "No changes — upgrading to ${ver} produces identical device configurations."
             else
               echo '```'; git --no-pager diff --stat -- sites/*/intended/configs; echo '```'
             fi

@@ -45,8 +45,8 @@ tenants:
             enabled: true
             mtu: 9014
             ip_address_virtual: 10.50.50.1/24
-  # lab guide/evpn-vxlan-labs.md Lab 3에서 이 tenant 블록의 주석을 해제합니다.
-  # VLAN 100/200은 각각 별도 VRF(이름도 VLAN ID와 동일하게 "100"/"200")로 분리되어 있습니다.
+  # Uncomment this tenant block in lab guide/evpn-vxlan-labs.md Lab 3.
+  # VLANs 100/200 each use a separate VRF (named "100"/"200" to match the VLAN IDs).
   - name: New-Tenant
     mac_vrf_vni_base: 20000
     vrfs:

@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""ANTA PSIRT(Security Advisory) 점검 래퍼.
+"""ANTA PSIRT (Security Advisory) check wrapper.
 
-sites/dc{n}/inventory.yml(Ansible)에서 *활성화된* EOS 장비만 골라 ANTA inventory를 만들고,
-`anta psirt md-report` / `anta psirt csv`를 실행한 뒤 Affected/Inconclusive 요약을 출력한다.
+Build an ANTA inventory from only the *active* EOS devices in sites/dc{n}/inventory.yml (Ansible),
+run `anta psirt md-report` / `anta psirt csv`, then print an Affected/Inconclusive summary.
 
-- Lab 단계에 따라 inventory.yml에서 주석 처리/해제되는 장비(Border Leaf 등)를 그대로 따라간다.
-- CVP 그룹은 제외한다 (EOS 장비가 아님).
-- 장비 정보는 읽기만 하며(show 명령), 설정은 변경하지 않는다.
+- Follow device entries (such as Border Leafs) as they are commented/uncommented for each lab stage.
+- Exclude the CVP group (not EOS devices).
+- Read device information only (show commands); do not change configurations.
 
-사용법:
+Usage:
     python3 psirt/run_psirt.py --dc all        # dc1 + dc2
     python3 psirt/run_psirt.py --dc dc1
 
-자격 증명:
-    ANTA_USERNAME (기본: arista)
-    ANTA_PASSWORD → LABPASSPHRASE → code-server config.yaml의 password 순으로 찾는다.
+Credentials:
+    ANTA_USERNAME (default: arista)
+    Look up ANTA_PASSWORD → LABPASSPHRASE → password in the code-server config.yaml, in that order.
 """
 
 from __future__ import annotations
@@ -37,14 +37,14 @@ SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
 def collect_hosts(group: dict, excluded: bool = False, out: dict | None = None) -> dict:
-    """Ansible YAML inventory 그룹 트리를 재귀로 돌며 {hostname: ansible_host}를 모은다."""
+    """Recursively collect {hostname: ansible_host} from the Ansible YAML inventory group tree."""
     out = {} if out is None else out
     if not isinstance(group, dict):
         return out
     for name, hostvars in (group.get("hosts") or {}).items():
         if excluded:
             continue
-        host = (hostvars or {}).get("ansible_host") or name  # core1/2는 ansible_host 없이 이름으로 해석됨
+        host = (hostvars or {}).get("ansible_host") or name  # core1/2 resolve by name without ansible_host
         out.setdefault(name, host)
     for child_name, child in (group.get("children") or {}).items():
         collect_hosts(child, excluded or child_name in EXCLUDED_GROUPS, out)
@@ -82,7 +82,7 @@ def run_anta(inventory: Path, subcmd: list[str], env: dict) -> None:
 
 
 def summarize(dc: str, csv_file: Path) -> list[dict]:
-    """advisory별로 장비 결과를 묶어 Affected/Inconclusive/Error만 반환한다."""
+    """Group device results by advisory and return only Affected/Inconclusive/Error entries."""
     per_sa: dict[str, dict] = {}
     for row in csv.DictReader(csv_file.open()):
         sa = per_sa.setdefault(

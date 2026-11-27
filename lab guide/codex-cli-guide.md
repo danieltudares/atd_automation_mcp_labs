@@ -1,33 +1,33 @@
-# Codex CLI 설치 및 활용 가이드
+# Codex CLI Installation and Usage Guide
 
-이 문서는 `lab guide/claude-code-guide.md`의 Codex CLI(OpenAI) 버전입니다. Claude Code 대신(또는 함께) OpenAI의 Codex CLI를 이용해 이 저장소(AVD 6.5.0 기반 L3LS EVPN-VXLAN 랩)의 설정 작업을 진행하고 싶은 경우 이 가이드를 참고하세요. 설치 자체는 `README.md`의 STEP #1~#4(Python 패키지 설치, 저장소 클론, `LABPASSPHRASE` 설정, 저장소 디렉토리 이동)를 먼저 마친 뒤 진행하세요.
+This is the Codex CLI (OpenAI) counterpart to `lab guide/claude-code-guide.md`. Use it to work on this AVD 6.5.0 L3LS EVPN-VXLAN lab with OpenAI's Codex CLI, either alongside Claude Code or on its own. Complete STEP #1–#4 in `README.md` first (install Python packages, clone the repository, set `LABPASSPHRASE`, and change to the repository directory).
 
 <br>
 
-## 1. 설치
+## 1. Installation
 
-Codex CLI(`openai/codex`)는 아래 공식 설치 스크립트로 설치합니다.
+Install Codex CLI (`openai/codex`) using the official installation script below.
 
 ``` bash
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
 ```
 
-설치가 끝나면 버전이 출력되는지 확인합니다.
+After installation, check that the version is printed.
 
 ``` bash
 codex --version
 ```
 
 
-## 2. 로그인 및 실행
+## 2. Authentication and Startup
 
-최초 실행 시 ChatGPT 계정으로 로그인하거나 OpenAI API 키를 사용하도록 인증이 필요합니다.
+On first launch, authenticate with your ChatGPT account or an OpenAI API key.
 
 ``` bash
 codex login --device-auth
 ```
 
-인증이 끝나면 저장소 루트 디렉토리(`atd_avd_l3_dc`)에서 아래 명령어로 실행합니다.
+After authentication, run the following command from the repository root (`atd_avd_l3_dc`).
 
 ``` bash
 codex
@@ -35,57 +35,57 @@ codex
 
 <br>
 
-실행되면 대화형 세션이 시작되며, 이 디렉토리 안의 파일을 읽고 수정하거나 `make` 명령어와 ansible 플레이북 실행을 자연어로 요청할 수 있습니다. 세션을 종료하려면 `exit`를 입력하거나 `Ctrl+C`를 두 번 누르면 됩니다. 대화형 세션 없이 한 번의 프롬프트만 비대화식으로 실행하고 싶다면 `codex exec "..."` 형태로도 사용할 수 있습니다.
+This starts an interactive session. Use natural language to ask it to read and edit files in this directory or run `make` commands and Ansible playbooks. To end the session, enter `exit` or press `Ctrl+C` twice. To run a single prompt non-interactively, use `codex exec "..."`.
 
-> **참고 — 저장소 컨텍스트 파일**: Codex CLI는 이 저장소의  `AGENTS.md` 를 세션 시작 시 자동으로 읽어 랩 구조를 파악합니다. 이 저장소 루트에는 `AGENTS.md`가 이미 있으므로 Codex CLI도 세션 시작 시 별도 요청 없이 이를 자동으로 읽습니다.
-
-<br>
-
-## 3. AVD 6.5.0 작업에 Codex CLI 활용하기 — 실전 예시
-
-### 예시 1 — 새 VLAN 추가 (Lab 1과 동일한 작업을 Codex에게 위임)
-
-```
-dc1과 dc2의 fabric_services.yml에 VLAN 30(name: thirty, subnet 10.30.30.0/24, EVPN)을
-기존 VLAN 10/20과 같은 패턴으로 추가해줘. 추가한 다음 make build_dc1, make build_dc2를
-실행하고, intended/configs 아래에서 어떤 leaf들의 config가 바뀌었는지 요약해줘.
-```
-
-### 예시 2 — ANTA 리포트 실패 원인 분석
-
-```
-sites/dc1/anta/reports/ 아래 가장 최근 리포트를 읽고 실패한 테스트를 나열해줘.
-각 실패가 EVPN 피어링 문제인지, MLAG 문제인지, 아니면 다른 원인인지 분류하고,
-연관된 group_vars 설정이 있으면 어떤 파일의 어떤 값을 봐야 하는지 알려줘.
-```
-
-### 예시 3 — Border Leaf 추가로 DCI 연동 (Lab 2를 단계별로 검증하며 진행)
-
-저장소를 처음 clone하면 dc1/dc2는 각각 독립된 단일 데이터센터 EVPN/VXLAN 패브릭으로만 빌드됩니다. Border Leaf(`s{n}-brdr1`/`s{n}-brdr2`)가 `inventory.yml`, `dc{n}_fabric.yml`의 `BrdrLeafs` 블록과 `core_interfaces` 섹션, 이렇게 세 군데에 걸쳐 주석 처리되어 있기 때문입니다. `BrdrLeafs` 블록 안의 `evpn_gateway` 서브 블록은 별도로 주석 처리되어 있어 Lab 2에서는 건드리지 않습니다(Lab 3에서 다룸).
-
-```
-sites/dc1/inventory.yml, sites/dc1/group_vars/dc1_fabric.yml에서 s1-brdr1/s1-brdr2(BrdrLeafs)와
-core_interfaces 관련해서 주석 처리된 부분이 어디어디인지 전부 찾아서 보여줘. BrdrLeafs 블록 안에
-evpn_gateway라는 서브 블록도 별도로 주석 처리되어 있는데, 이건 Lab 3용이니까 이번엔 건드리지 말라고
-알려줘. 세 군데(inventory, BrdrLeafs node_group, core_interfaces)를 모두 주석 해제해야 하는 이유도
-설명해주고, 실제로 수정하기 전에 diff 형태로 먼저 보여줘. dc2도 같은 작업이 필요하다는 것만 언급해줘.
-```
-
-### 예시 4 — DCI/host 등 정적 config 장비 변경
-
-```
-sites/dc1/host_configs/s1-host1.cfg에 VLAN 30 관련 SVI와 trunk 허용 VLAN을
-추가하려면 어디를 고쳐야 하는지 보여주고, 이 장비가 AVD가 아니라 정적 config로
-관리된다는 점을 감안해서 make deploy_dc1_host_cvp 실행 전에 확인해야 할 점을 알려줘.
-```
+> **Note — repository context file:** Codex CLI automatically reads this repository's `AGENTS.md` at session startup to learn the lab structure. The file is already present at the repository root, so no additional request is needed.
 
 <br>
 
-## 4. 배포 전 확인 원칙
+## 3. Using Codex CLI with AVD 6.5.0 — Practical Examples
 
-Codex CLI도 파일 수정과 `make`/ansible 실행을 대신할 수 있지만, 이 랩에서는 다음 원칙을 지키는 것을 권장합니다.
+### Example 1 — Add a VLAN (Delegate the Lab 1 Task to Codex)
 
-- CVP로 배포하기 전에는 항상 `intended/configs/*.cfg` diff와 `documentation/` 변경 사항을 직접 눈으로 확인합니다.
-- DC1은 `cv_run_change_control: true`(자동 실행), DC2는 `false`(수동 승인)로 설정되어 있으므로, DC2 배포 후에는 CVP UI에서 change control을 직접 확인·승인해야 합니다.
-- `dc1.yml`/`dc2.yml`의 `ansible_password`처럼 실제 자격 증명이 들어간 파일은 Codex에게 커밋/푸시를 맡기기 전에 `git diff`로 내용을 확인하세요.
-- 셸 명령 실행 승인 모드(approval mode)는 기본적으로 매 명령마다 확인을 요구합니다. 이 랩처럼 실제 장비에 배포하는 명령(`make deploy_*`)은 자동 승인 모드로 바꾸기보다 매번 직접 확인하고 승인하는 것을 권장합니다.
+```
+Add VLAN 30 (name: thirty, subnet 10.30.30.0/24, EVPN) to fabric_services.yml in dc1 and dc2,
+following the existing VLAN 10/20 pattern. Then run make build_dc1 and make build_dc2,
+and summarize which leaf configurations changed under intended/configs.
+```
+
+### Example 2 — Analyze ANTA Report Failures
+
+```
+Read the latest report under sites/dc1/anta/reports/ and list the failed tests.
+Classify each failure as an EVPN peering issue, an MLAG issue, or another cause.
+If related group_vars settings exist, identify the files and values to inspect.
+```
+
+### Example 3 — Add Border Leafs for DCI (Validate Lab 2 Step by Step)
+
+A fresh clone builds dc1/dc2 as independent single-datacenter EVPN/VXLAN fabrics. Border Leafs (`s{n}-brdr1`/`s{n}-brdr2`) are commented out in three places: `inventory.yml`, the `BrdrLeafs` block in `dc{n}_fabric.yml`, and `core_interfaces`. The `evpn_gateway` sub-block inside `BrdrLeafs` is commented out separately and stays untouched in Lab 2 (it is covered in Lab 3).
+
+```
+In sites/dc1/inventory.yml and sites/dc1/group_vars/dc1_fabric.yml, find all commented-out
+sections for s1-brdr1/s1-brdr2 (BrdrLeafs) and core_interfaces. Show every location.
+The evpn_gateway sub-block inside BrdrLeafs is commented out separately; leave it untouched
+because it belongs to Lab 3. Explain why all three locations (inventory, BrdrLeafs node_group,
+core_interfaces) must be uncommented, and show a diff before editing. Mention that dc2 needs the same changes.
+```
+
+### Example 4 — Change Static Configurations for DCI/Host Devices
+
+```
+Show where to add a VLAN 30 SVI and allow VLAN 30 on the trunk in
+sites/dc1/host_configs/s1-host1.cfg. This device uses a static configuration rather than AVD;
+explain what to check before running make deploy_dc1_host_cvp.
+```
+
+<br>
+
+## 4. Pre-Deployment Review Principles
+
+Codex CLI can edit files and run `make`/Ansible commands. For this lab, follow these review principles.
+
+- Before deploying through CVP, review the `intended/configs/*.cfg` diff and changes under `documentation/` yourself.
+- DC1 uses `cv_run_change_control: true` (automatic execution), while DC2 uses `false` (manual approval); after deploying DC2, review and approve the change control in the CVP UI.
+- Before asking Codex to commit/push files containing credentials, such as `ansible_password` in `dc1.yml`/`dc2.yml`, inspect `git diff` yourself.
+- The shell approval mode asks for confirmation before each command by default. For commands that deploy to real devices, such as `make deploy_*`, review and approve each execution instead of enabling automatic approval.

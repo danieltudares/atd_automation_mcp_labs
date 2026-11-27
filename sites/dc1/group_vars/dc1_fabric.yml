@@ -1,7 +1,7 @@
 ---
 # DC1 fabric vars
 
-# CloudVision Topology 뷰용 device tag 자동 생성 (topology_hint_type/fabric/datacenter/rack)
+# Automatically generate device tags for the CloudVision Topology view (topology_hint_type/fabric/datacenter/rack)
 generate_cv_tags:
   topology_hints: true
 
@@ -96,28 +96,28 @@ l3leaf:
               - prefix: 10.231.0.2/32
               - prefix: 10.231.0.4/32
               - prefix: 10.231.1.2/32
-        # --- Batfish 사전 검증 실습 시나리오 (평소에는 주석 유지) -------------------
-        # Edge(Border Leaf)에 원격 DC의 VTEP(10.1.1.102 = s2-brdr1/2 공유 Loopback1)로 가는
-        # 경로를 Null0으로 흘려보내는 잘못된 정적 경로. EVPN 피어링은 Loopback0(10.1.0.102)를
-        # 쓰므로 BGP 세션은 멀쩡히 Established로 남고, VXLAN 캡슐화 목적지만 죽어서
-        # s1-host1 <-> s2-host1 통신이 조용히 끊긴다.
-        # 주석을 해제하고 `make build_dc1` 후 `make preflight`를 돌리면 "VTEP 간 도달성"
-        # 검사가 배포 전에 이걸 잡아낸다. 자세한 절차는
-        # `lab guide/batfish-preflight-guide.md` §7-A 참고.
+        # --- Batfish preflight lab scenario (keep commented out during normal operation) ---
+        # An incorrect static route on the edge (Border Leaf) discards traffic to the remote DC's
+        # VTEP (10.1.1.102 = shared Loopback1 on s2-brdr1/2) via Null0. EVPN peering uses
+        # Loopback0 (10.1.0.102), so BGP sessions remain Established while only the VXLAN
+        # encapsulation destination becomes unreachable, silently breaking s1-host1 <-> s2-host1 traffic.
+        # Uncomment, run `make build_dc1`, then `make preflight`: the "VTEP reachability" check
+        # detects this before deployment. For the full procedure, see
+        # `lab guide/batfish-preflight-guide.md` §7-A.
         # static_routes:
         #   - prefix: 10.1.1.102/32
         #     interface: 'null0'
         # ---------------------------------------------------------------------------
-        # --- Batfish ACL 검증 실습 시나리오 (평소에는 주석 유지) ---------------------
-        # DCI(core) 쪽에서 Border Leaf로 들어오는 트래픽을 "패브릭 운영에 필요한 것만" 허용하는
-        # 인바운드 ACL. DCI를 건너는 트래픽은 아래 다섯 종류뿐이다.
-        #   - ICMP (트러블슈팅) / BGP TCP 179 (core와 언더레이 eBGP + 원격 Border Leaf와 EVPN)
+        # --- Batfish ACL validation lab scenario (keep commented out during normal operation) ---
+        # Inbound ACL allowing only traffic needed for fabric operation from the DCI (core)
+        # toward the Border Leaf. Only the following five traffic types cross the DCI.
+        #   - ICMP (troubleshooting) / BGP TCP 179 (underlay eBGP with cores + EVPN with remote Border Leafs)
         #   - BFD multihop UDP 4784 (EVPN-OVERLAY-REMOTE-PEERS bfd)
-        #   - VXLAN UDP 4789 (EVPN Gateway 간 데이터 평면)
-        # 아래 블록 전체 주석을 해제하면 정상 정책(preflight PASS),
-        # 거기서 seq 50(VXLAN) 한 줄만 다시 주석 처리하면 "ping·BGP는 멀쩡한데 VXLAN만 막히는"
-        # 장애가 된다 → preflight의 'VXLAN(UDP 4789) 도달성' / 'DCI ACL 정책' 검사가 잡는다.
-        # 자세한 절차는 `lab guide/batfish-preflight-guide.md` §7-B 참고.
+        #   - VXLAN UDP 4789 (data plane between EVPN Gateways)
+        # Uncomment the entire block for a valid policy (preflight PASS).
+        # Then comment out only seq 50 (VXLAN) to cause an outage where ping and BGP still work,
+        # but VXLAN is blocked → caught by preflight's 'VXLAN (UDP 4789) reachability' / 'DCI ACL policy' checks.
+        # See `lab guide/batfish-preflight-guide.md` §7-B for the full procedure.
         # ip_access_lists:
         #   - name: DCI-EDGE-IN
         #     counters_per_entry: true

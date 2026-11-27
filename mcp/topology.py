@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""EOS MCP Server로 랩 장비의 주요 정보를 수집해 토폴로지를 HTML 한 장으로 그립니다 (읽기 전용).
+"""Collect key lab device information through EOS MCP Server and render a single HTML topology (read-only).
 
-Claude Code가 쓰는 것과 같은 eos-mcp-server(./mcp/run-eos-mcp.sh serve)를 stdio로 띄우고,
-MCP 도구(eos_get_facts, eos_run_show)만 호출합니다. 장비 설정은 절대 바꾸지 않습니다.
+Start the same eos-mcp-server used by Claude Code (./mcp/run-eos-mcp.sh serve) over stdio,
+then call only MCP tools (eos_get_facts, eos_run_show). Never change device configurations.
 
   python3 mcp/topology.py                   # dc1 + dc2 → mcp/topology.html, mcp/topology.json
-  python3 mcp/topology.py --targets dc1     # 특정 그룹/장비만
-  python3 mcp/topology.py --from-json mcp/topology.json   # 수집 없이 HTML만 다시 그리기
+  python3 mcp/topology.py --targets dc1     # Selected groups/devices only
+  python3 mcp/topology.py --from-json mcp/topology.json   # Regenerate HTML without collecting data
 
-수집 항목: show version(facts), show lldp neighbors, show ip interface brief,
+Collected data: show version (facts), show lldp neighbors, show ip interface brief,
            show bgp summary, show mlag, show vxlan vtep
 """
 import argparse
@@ -46,7 +46,7 @@ class MCP:
         while True:
             line = self.p.stdout.readline()
             if not line:
-                raise RuntimeError("eos-mcp-server가 종료되었습니다. ./mcp/run-eos-mcp.sh validate-inventory 로 확인하세요.")
+                raise RuntimeError("eos-mcp-server exited. Check with ./mcp/run-eos-mcp.sh validate-inventory.")
             msg = json.loads(line)
             if msg.get("id") == self.i:
                 if "error" in msg:
@@ -76,7 +76,7 @@ def collect(targets):
                 d["mgmt_ip"] = r.get("resolved_endpoint") or mgmt.get(r["inventory_hostname"])
                 d["facts"] = r.get("facts") or r.get("output") or {}
                 d["status"] = r.get("status")
-            # 명령마다 따로 요청: host처럼 BGP가 없는 장비의 오류가 다른 명령 결과를 막지 않도록
+            # Request commands separately so errors on devices without BGP (such as hosts) do not block other results.
             for cmd in SHOW_CMDS:
                 out = mcp.tool("eos_run_show", target=target, commands=[cmd], output_format="json")
                 for r in out.get("results", []):
@@ -112,7 +112,7 @@ def ifshort(ifn):
 
 
 def _svc_vlans(show, ips):
-    """VXLAN에 매핑된(=서비스) VLAN만: {vlan: {name, vni, vrf, l3vni, gw, ports}}"""
+    """Return only VXLAN-mapped (service) VLANs: {vlan: {name, vni, vrf, l3vni, gw, ports}}."""
     vx = (show.get("show interfaces vxlan 1", {}).get("interfaces") or {}).get("Vxlan1") or {}
     v2v = {k: v["vni"] for k, v in (vx.get("vlanToVniMap") or {}).items() if v.get("source") != "evpn"}
     vrf2vni = {k: (v.get("vni") if isinstance(v, dict) else v) for k, v in (vx.get("vrfToVniMap") or {}).items()}
@@ -201,7 +201,7 @@ def build_model(data):
                           "a_po": A["po_of"].get(n["port"]), "b_po": B["po_of"].get(n["neighborPort"]),
                           "a_st": a_st, "b_st": b_st,
                           "oper": "up" if a_st in (None, "connected") and b_st in (None, "connected") else "down"})
-    # VXLAN 터널: Loopback1(VTEP) 주소 단위로 묶는다 (MLAG 쌍은 같은 VTEP 주소를 공유)
+    # VXLAN tunnels: group by Loopback1 (VTEP) address; MLAG pairs share a VTEP address.
     vtep_nodes = {}
     for n in nodes.values():
         if n["lo1"]:
@@ -225,11 +225,11 @@ def build_model(data):
 
 
 # --------------------------------------------------------------------------- layout
-NW, NH, GAP = 128, 80, 84            # 기본 박스 크기, 같은 줄 박스 간격 (양쪽 포트 배지 + 선이 들어갈 폭)
-PORT_W, PORT_H = 30, 16              # 포트 배지 크기 (박스 가장자리에 붙는 인터페이스 이름)
+NW, NH, GAP = 128, 80, 84            # Default box dimensions and horizontal gap (room for both port badges and a link)
+PORT_W, PORT_H = 30, 16              # Port badge dimensions (interface labels attached to box edges)
 Y = {"spine": 40, "row": 310, "host": 570, "core1": 175, "core2": 445}
-MARGIN = 40                           # 그림 좌우 바깥 여백 (배경 구역 밖으로 26px)
-CORE_GAP = 300                        # DC1 core ↔ DC2 core 사이 (DCI 라벨 자리)
+MARGIN = 40                           # Outer horizontal margins (26px beyond background zones)
+CORE_GAP = 300                        # DC1 core ↔ DC2 core gap (space for DCI label)
 
 
 def _row_of(n):
@@ -245,7 +245,7 @@ def _y_of(model, name):
 
 
 def node_text(n):
-    """박스 안 네 줄: (글자 크기 px, 텍스트, css class)"""
+    """Return four lines inside a box: (font size in px, text, CSS class)."""
     role = {"brdr": "BORDER LEAF"}.get(n["role"], n["role"].upper())
     l2 = f'Lo0 {n["lo0"].split("/")[0]}' if n["lo0"] else (n["mgmt_ip"] or "")
     l3 = f'VTEP {n["lo1"].split("/")[0]}' if n["lo1"] else (f'mgmt {n["mgmt_ip"]}' if n["lo0"] and n["mgmt_ip"] else "")
@@ -254,11 +254,11 @@ def node_text(n):
 
 
 def text_w(size, text):
-    return len(text) * size * 0.6          # IBM Plex Mono: 글자 폭 = 0.6em
+    return len(text) * size * 0.6          # IBM Plex Mono: character width = 0.6em
 
 
 def node_widths(model):
-    """박스 폭 = max(안의 글씨 폭, 위/아래 변에 붙는 포트 수). 글씨가 박스 밖으로 나가지 않게."""
+    """Box width = max(text width, port count on top/bottom edges), keeping text inside."""
     cnt = {}
     for l in model["links"]:
         for me, other in ((l["a"], l["b"]), (l["b"], l["a"])):
@@ -295,20 +295,20 @@ def layout(model, W):
         cx = x_core1 if dc == "dc1" else x_core2
         for nm in by(dc, "core"):
             pos[nm] = (cx + (core_w - W[nm]) / 2, _y_of(model, nm))
-    for nm in nodes:           # host: 연결된 장비들의 가운데 아래
+    for nm in nodes:           # Hosts: centered below connected devices
         if nm in pos:
             continue
         nb = [l["b"] if l["a"] == nm else l["a"] for l in model["links"] if nm in (l["a"], l["b"])]
         cs = [pos[x][0] + W[x] / 2 for x in nb if x in pos]
         pos[nm] = ((sum(cs) / len(cs) if cs else 0) - W[nm] / 2, _y_of(model, nm))
-    return pos, x_dc2 + dc_w, Y["host"] + NH + 34, dc_w, x_core1, x_core2, core_w   # 폭 = 내용 끝 (여백은 viewBox에서)
+    return pos, x_dc2 + dc_w, Y["host"] + NH + 34, dc_w, x_core1, x_core2, core_w   # Width ends at content; margins are in viewBox
 
 
 def ports(model, pos, W):
-    """링크 끝마다 포트 배지 위치와 선이 시작할 점을 정한다.
+    """Determine port badge positions and link start points at each endpoint.
 
-    같은 변의 포트는 상대 장비 위치 순으로 정렬해 일정 간격으로 놓으므로 선이 서로 엇갈리지 않는다.
-    반환: {(링크 index, "a"|"b"): (배지 중심 x, y, 선 시작 x, y, 변)}
+    Ports on the same edge are ordered by remote device position and spaced evenly to avoid crossed links.
+    Returns: {(link index, "a"|"b"): (badge center x, y, link start x, y, edge)}
     """
     sides = {}
     for i, l in enumerate(model["links"]):
@@ -350,7 +350,7 @@ def render_html(model):
     pos, width, height, dc_w, x_core1, x_core2, core_w = layout(model, W)
     pp = ports(model, pos, W)
     esc = html.escape
-    K = {"l3": "L3 P2P", "l2": "L2 / Port-Channel 멤버", "dci": "DCI (core↔core)", "peer": "MLAG / peer 링크"}
+    K = {"l3": "L3 P2P", "l2": "L2 / Port-Channel member", "dci": "DCI (core↔core)", "peer": "MLAG / peer link"}
     lines, portg, mids = [], [], []
 
     def pill(x, y, text, cls):
@@ -358,7 +358,7 @@ def render_html(model):
         return (f'<g class="pill {cls}"><rect x="{x - w / 2:.1f}" y="{y - 7.5:.1f}" width="{w:.1f}" height="15" rx="4"/>'
                 f'<text x="{x:.1f}" y="{y + 3.6:.1f}" text-anchor="middle">{esc(text)}</text></g>')
 
-    # 중앙 라벨(DCI, Po, IP) 겹침 방지용: 장비 박스 + 포트 배지 + 먼저 놓은 라벨
+    # Avoid overlapping center labels (DCI, Po, IP) with device boxes, port badges, and earlier labels.
     occupied = [(x - 2, y - PORT_H - 2, W[n] + 4, NH + 2 * PORT_H + 4) for n, (x, y) in pos.items()]
     hit = lambda r: any(r[0] < o[0] + o[2] and o[0] < r[0] + r[2] and r[1] < o[1] + o[3] and o[1] < r[1] + r[3]
                         for o in occupied)
@@ -383,11 +383,11 @@ def render_html(model):
         cls = "down" if l["oper"] == "down" else {"up": "up", "down": "down", "no-bgp": "nobgp"}.get(l["bgp"], l["kind"])
         tip = (f'{l["a"]} {l["a_if"]} {l["a_ip"] or ""}{" (" + l["a_po"] + ")" if l["a_po"] else ""}  ↔  '
                f'{l["b"]} {l["b_if"]} {l["b_ip"] or ""}{" (" + l["b_po"] + ")" if l["b_po"] else ""}\n'
-               f'{K[l["kind"]]} · 링크 {l["oper"]}' + (f' · BGP {l["bgp"]}' if l["kind"] in ("l3", "dci") else ""))
+               f'{K[l["kind"]]} · link {l["oper"]}' + (f' · BGP {l["bgp"]}' if l["kind"] in ("l3", "dci") else ""))
         da = f'data-a="{esc(l["a"])}" data-b="{esc(l["b"])}"'
         lines.append(f'<line class="lk {cls} k-{l["kind"]}" {da} x1="{ax:.1f}" y1="{ay:.1f}" x2="{bx:.1f}" y2="{by_:.1f}">'
                      f'<title>{esc(tip)}</title></line>')
-        # 포트 배지: 박스 가장자리에 붙고, 테두리 색 = 선 색
+        # Port badges: attached to box edges, with borders matching the link color.
         for end in ("a", "b"):
             cx, cy, _, _, side = pp[(i, end)]
             ifn, po = ifshort(l[f"{end}_if"]), l[f"{end}_po"]
@@ -403,20 +403,20 @@ def render_html(model):
         if l["kind"] == "peer" and l["a_po"] and (l["a"], l["b"]) not in po_drawn:
             po_drawn.add((l["a"], l["b"]))
             (x1, y1), (x2, y2) = pos[l["a"]], pos[l["b"]]
-            if abs(y1 - y2) < 40:   # 좌우 배치 → 두 박스 사이, 포트 위쪽
+            if abs(y1 - y2) < 40:   # Horizontal layout → between the boxes, above the ports
                 left = l["a"] if x1 < x2 else l["b"]
                 gx = pos[left][0] + W[left] + GAP / 2
                 mids.append(place([(gx, min(y1, y2) + 12)], ifshort(l["a_po"]), "pol"))
-            else:                   # 상하 배치(core) → 링크 오른쪽
+            else:                   # Vertical layout (cores) → right of the link
                 cxm = pos[l["a"]][0] + W[l["a"]] / 2
                 mids.append(place([(cxm + 62, (y1 + y2 + NH) / 2)], f'{ifshort(l["a_po"])} (Et1+Et6)', "pol"))
-    for i, l in enumerate(model["links"]):   # (토글) L3 링크 IP — 자리가 없으면 생략
+    for i, l in enumerate(model["links"]):   # (Toggle) L3 link IPs; omit where space is insufficient
         if l["kind"] == "l3":
             _, _, ax, ay, _ = pp[(i, "a")]
             _, _, bx, by_, _ = pp[(i, "b")]
             mids.append(place([((ax + bx) / 2, (ay + by_) / 2)], l["a_ip"] or "", "ipl", force=False))
 
-    # VXLAN 터널 오버레이 (기본 숨김)
+    # VXLAN tunnel overlay (hidden by default)
     tun = []
     vt = model["vteps"]
 
@@ -429,7 +429,7 @@ def render_html(model):
         inter = model["nodes"][vt[a][0]]["dc"] != model["nodes"][vt[b][0]]["dc"]
         cy = -70 if inter else min(y1, y2) - 120 - abs(x2 - x1) * 0.05
         tun.append(f'<path class="tun{" inter" if inter else ""}" d="M{x1:.1f},{y1:.1f} Q{(x1 + x2) / 2:.1f},{cy:.1f} {x2:.1f},{y2:.1f}">'
-                   f'<title>VXLAN 터널 {a} ({"/".join(vt[a])}) ↔ {b} ({"/".join(vt[b])})</title></path>')
+                   f'<title>VXLAN tunnel {a} ({"/".join(vt[a])}) ↔ {b} ({"/".join(vt[b])})</title></path>')
 
     nds = []
     for n in model["nodes"].values():
@@ -475,7 +475,7 @@ def render_html(model):
         f'<td>{ifcell(l["b"], l["b_if"], l["b_ip"], l["b_po"], l["b_st"])}</td>'
         f'<td>{esc(K[l["kind"]])}</td><td class="s-{l["oper"]}">{l["oper"]}</td><td class="s-{l["bgp"]}">{l["bgp"]}</td></tr>'
         for l in sorted(model["links"], key=lambda l: (["dci", "l3", "peer", "l2"].index(l["kind"]), l["a"], l["a_if"])))
-    # DCI 상세: core↔core + border↔core 언더레이
+    # DCI details: core↔core + border↔core underlay
     dci_rows = "".join(
         f'<tr><td>{ifcell(l["a"], l["a_if"], l["a_ip"], l["a_po"], l["a_st"])}</td>'
         f'<td>{ifcell(l["b"], l["b_if"], l["b_ip"], l["b_po"], l["b_st"])}</td><td>{esc(K[l["kind"]])}</td>'
@@ -484,9 +484,9 @@ def render_html(model):
                         key=lambda l: (["dci", "l3", "peer"].index(l["kind"]) if l["kind"] in ("dci", "l3", "peer") else 9, l["a"], l["a_if"])))
     trows = "".join(
         f'<tr><td>{esc(a)}</td><td>{esc(" / ".join(vt[a]))}</td><td>{esc(b)}</td><td>{esc(" / ".join(vt[b]))}</td>'
-        f'<td>{"DC 간" if model["nodes"][vt[a][0]]["dc"] != model["nodes"][vt[b][0]]["dc"] else "DC 내부"}</td></tr>'
+        f'<td>{"Inter-DC" if model["nodes"][vt[a][0]]["dc"] != model["nodes"][vt[b][0]]["dc"] else "Intra-DC"}</td></tr>'
         for a, b in model["tunnels"])
-    # 서비스 VLAN 매트릭스: 행 = VLAN, 열 = VTEP 장비(DC별)
+    # Service VLAN matrix: rows = VLANs, columns = VTEP devices (by DC)
     vt_dev = sorted((n for n in model["nodes"].values() if n["lo1"]),
                     key=lambda n: (n["dc"], 0 if n["role"] == "leaf" else 1, n["name"]))
     sv_head = "".join(f'<th class="dv{" dcsep" if i and vt_dev[i - 1]["dc"] != d["dc"] else ""}">'
@@ -499,7 +499,7 @@ def render_html(model):
         keyset = {(v["name"], v["vni"], v["vrf"], v["gw"]) for v in vals}
         v0 = vals[0]
         dcs = {model["nodes"][n]["dc"] for n in per}
-        scope = "양 DC" if len(dcs) == 2 else dcs.pop().upper() + "만"
+        scope = "Both DCs" if len(dcs) == 2 else dcs.pop().upper() + " only"
         cells = []
         for i, d in enumerate(vt_dev):
             sep = " dcsep" if i and vt_dev[i - 1]["dc"] != d["dc"] else ""
@@ -508,7 +508,7 @@ def render_html(model):
                 cells.append(f'<td class="mx no{sep}">·</td>')
             else:
                 acc = ", ".join(p for p in v["ports"] if not p.startswith("Po1000"))
-                cells.append(f'<td class="mx{sep}" title="{esc(d["name"])}: {esc(acc or "접속 포트 없음 (VXLAN만)")}">'
+                cells.append(f'<td class="mx{sep}" title="{esc(d["name"])}: {esc(acc or "No host ports (VXLAN only)")}">'
                              f'{esc(acc) if acc else "●"}</td>')
         ok = len(keyset) == 1
         l3 = f' <span class="m">({v0["l3vni"]})</span>' if v0["l3vni"] else ""
@@ -516,9 +516,9 @@ def render_html(model):
             f'<tr><td><b>{vid}</b></td><td>{esc(v0["name"])}</td><td>{v0["vni"]}</td>'
             f'<td>{esc(v0["vrf"] or "-")}{l3}</td>'
             f'<td>{esc(v0["gw"] or "-")}</td>{"".join(cells)}'
-            f'<td class="{"s-up" if ok else "s-down"}">{scope}{"" if ok else " · 불일치"}</td></tr>')
-    sv_table = (f'<table class="svt"><thead><tr>{sv_grp}</tr><tr><th>VLAN</th><th>이름</th><th>L2VNI</th><th>VRF (L3VNI)</th>'
-                f'<th>Anycast GW</th>{sv_head}<th>범위</th></tr></thead><tbody>{"".join(sv_rows)}</tbody></table>')
+            f'<td class="{"s-up" if ok else "s-down"}">{scope}{"" if ok else " · mismatch"}</td></tr>')
+    sv_table = (f'<table class="svt"><thead><tr>{sv_grp}</tr><tr><th>VLAN</th><th>Name</th><th>L2VNI</th><th>VRF (L3VNI)</th>'
+                f'<th>Anycast GW</th>{sv_head}<th>Scope</th></tr></thead><tbody>{"".join(sv_rows)}</tbody></table>')
 
     detail = {}
     for n in model["nodes"].values():
@@ -545,12 +545,12 @@ def render_html(model):
 TIER = {"core": 0, "spine": 1, "leaf": 2, "brdr": 2, "host": 3, "other": 3}
 
 TEMPLATE = """<!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>ATD Fabric Topology</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap">
 <style>
-/* layout: DC1 | DCI core zone (2x2: core1 위, core2 아래) | DC2 ; rows spine / leaf+border / host */
+/* layout: DC1 | DCI core zone (2x2: core1 above, core2 below) | DC2; rows spine / leaf+border / host */
 :root{{--bg:#f4f5f7;--card:#fff;--ink:#1c1d1f;--mute:#5d6470;--line:#d5d9e0;--zone:#eceef2;--up:#1f8a4c;--down:#c8372d;--l2:#8e8f88;
 --dci:#6b3fd4;--dcizone:#efe9fc;--tun:#d9822b;--pill:#ffffff;--spine:#e6effb;--leaf:#e8f5ec;--brdr:#fcf1de;--core:#ece5fb;--host:#f0f0ec;color-scheme:light}}
 @media (prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--bg:#141413;--card:#1e1e1c;--ink:#ecebe6;--mute:#a3a29b;--line:#3a3a36;--zone:#1a1a19;
@@ -609,42 +609,42 @@ td.bad,.s-down{{color:var(--down);font-weight:600}} .s-up{{color:var(--up)}} .m{
 @media (prefers-reduced-motion:no-preference){{.lk,.pill,.nd{{transition:opacity .15s}}}}
 </style></head><body><main>
 <h1>ATD Fabric Topology</h1>
-<p class="sub">EOS MCP Server(읽기 전용)로 수집 · {collected} · LLDP 물리 연결 + 인터페이스 상태 + BGP + VXLAN</p>
+<p class="sub">Collected through EOS MCP Server (read-only) · {collected} · LLDP physical links + interface state + BGP + VXLAN</p>
 <div class="kpis">
-<div class="kpi"><b>{n_ok}/{n_dev}</b><span>응답 장비</span></div>
-<div class="kpi"><b>{oper_up}/{n_links}</b><span>링크 up (LLDP)</span></div>
-<div class="kpi"><b>{l3_up}/{l3_total}</b><span>L3 링크 BGP Established</span></div>
-<div class="kpi"><b>{dci_up}/{dci_total}</b><span>DCI 링크 eBGP</span></div>
-<div class="kpi"><b>{bgp_e}/{bgp_t}</b><span>BGP 세션 (장비 기준)</span></div>
-<div class="kpi"><b>{n_tun}</b><span>VXLAN 터널 (VTEP 쌍)</span></div>
+<div class="kpi"><b>{n_ok}/{n_dev}</b><span>Responding devices</span></div>
+<div class="kpi"><b>{oper_up}/{n_links}</b><span>Links up (LLDP)</span></div>
+<div class="kpi"><b>{l3_up}/{l3_total}</b><span>L3 links with BGP Established</span></div>
+<div class="kpi"><b>{dci_up}/{dci_total}</b><span>DCI links with eBGP</span></div>
+<div class="kpi"><b>{bgp_e}/{bgp_t}</b><span>BGP sessions (per device)</span></div>
+<div class="kpi"><b>{n_tun}</b><span>VXLAN tunnels (VTEP pairs)</span></div>
 </div>
 <div class="panel">
 <div class="bar">
-<label><input type="checkbox" id="o-ip"> L3 링크 IP</label>
-<label><input type="checkbox" id="o-tun"> VXLAN 터널</label>
-<span class="sp"></span><span class="hint">장비를 클릭하면 연결만 강조하고 아래에 상세가 열립니다</span>
-<button type="button" id="z-fit">화면 맞춤</button><button type="button" id="z-100">원본 크기</button>
+<label><input type="checkbox" id="o-ip"> L3 link IPs</label>
+<label><input type="checkbox" id="o-tun"> VXLAN tunnels</label>
+<span class="sp"></span><span class="hint">Click a device to highlight its links and open details below</span>
+<button type="button" id="z-fit">Fit to screen</button><button type="button" id="z-100">Actual size</button>
 </div>
 <div class="scroll" id="wrap"><svg id="topo" viewBox="{vx} 0 {vw} {height}" width="{vw}" height="{height}" role="img" aria-label="fabric topology">{svg}</svg></div>
 <div class="legend"><span><i style="border-color:var(--up)"></i>L3 P2P · BGP Established</span>
 <span><i style="border-color:var(--dci);border-top-width:5px"></i>DCI (core↔core)</span>
-<span><i style="border-color:var(--l2);border-top-style:dashed"></i>L2 · MLAG peer · Port-Channel 멤버</span>
-<span><i style="border-color:var(--down);border-top-style:dashed"></i>링크 down / BGP down</span>
-<span><i style="border-color:var(--tun);border-top-style:dashed"></i>VXLAN 터널</span>
+<span><i style="border-color:var(--l2);border-top-style:dashed"></i>L2 · MLAG peer · Port-Channel member</span>
+<span><i style="border-color:var(--down);border-top-style:dashed"></i>Link down / BGP down</span>
+<span><i style="border-color:var(--tun);border-top-style:dashed"></i>VXLAN tunnel</span>
 <span class="mono">Et=Ethernet · Po=Port-Channel</span></div>
 </div>
 <div class="panel" id="detail" hidden><h2 id="d-title"></h2><div class="facts" id="d-facts"></div>
-<div class="scroll"><table><thead><tr><th>인터페이스</th><th>IP</th><th>Po</th><th>상태</th><th>상대 장비</th><th>상대 IP</th><th>종류</th><th>BGP</th></tr></thead><tbody id="d-ifs"></tbody></table></div></div>
-<div class="panel scroll"><h2>서비스 VLAN ({n_svc}개 · VXLAN 매핑 기준)</h2>{sv_table}
-<p class="hint" style="margin:8px 4px 0">칸의 글자 = 그 VLAN이 나가는 호스트 접속 포트, ● = VLAN은 있지만 호스트 포트 없음(VXLAN으로만 전달), · = 없음. 이름·VNI·VRF·GW가 장비마다 다르면 "불일치".</p></div>
+<div class="scroll"><table><thead><tr><th>Interface</th><th>IP</th><th>Po</th><th>Status</th><th>Peer device</th><th>Peer IP</th><th>Type</th><th>BGP</th></tr></thead><tbody id="d-ifs"></tbody></table></div></div>
+<div class="panel scroll"><h2>Service VLANs ({n_svc} · VXLAN mappings)</h2>{sv_table}
+<p class="hint" style="margin:8px 4px 0">Cell text = host-facing ports carrying the VLAN; ● = VLAN present with no host ports (VXLAN forwarding only); · = absent. A mismatch indicates different names, VNIs, VRFs, or gateways across devices.</p></div>
 <div class="grid2">
-<div class="panel scroll"><h2>DCI · core 연결</h2><table><thead><tr><th>A</th><th>B</th><th>종류</th><th>링크</th><th>BGP</th></tr></thead><tbody>{dci_rows}</tbody></table></div>
-<div class="panel scroll"><h2>VXLAN 터널 (show vxlan vtep)</h2><table><thead><tr><th>VTEP</th><th>장비</th><th>VTEP</th><th>장비</th><th>구분</th></tr></thead><tbody>{trows}</tbody></table>
-<p class="hint" style="margin:8px 4px 0">DC 간 터널은 border leaf 사이 하나뿐 — EVPN Gateway가 경로를 재발신하므로 leaf는 원격 DC VTEP과 직접 터널을 맺지 않습니다.</p></div>
+<div class="panel scroll"><h2>DCI · core connections</h2><table><thead><tr><th>A</th><th>B</th><th>Type</th><th>Link</th><th>BGP</th></tr></thead><tbody>{dci_rows}</tbody></table></div>
+<div class="panel scroll"><h2>VXLAN tunnels (show vxlan vtep)</h2><table><thead><tr><th>VTEP</th><th>Devices</th><th>VTEP</th><th>Devices</th><th>Scope</th></tr></thead><tbody>{trows}</tbody></table>
+<p class="hint" style="margin:8px 4px 0">The only inter-DC tunnel runs between border leafs. EVPN Gateways re-originate routes, so leafs do not form tunnels directly to remote DC VTEPs.</p></div>
 </div>
-<div class="panel scroll"><h2>장비 요약</h2><table><thead><tr><th>장비</th><th>역할</th><th>Mgmt</th><th>EOS</th><th>ASN</th>
+<div class="panel scroll"><h2>Device summary</h2><table><thead><tr><th>Device</th><th>Role</th><th>Mgmt</th><th>EOS</th><th>ASN</th>
 <th>Loopback0</th><th>Loopback1 (VTEP)</th><th>BGP Est.</th><th>MLAG</th><th>Remote VTEPs</th></tr></thead><tbody>{rows}</tbody></table></div>
-<div class="panel scroll"><h2>링크 목록 (LLDP)</h2><table><thead><tr><th>A</th><th>B</th><th>종류</th><th>링크</th><th>BGP</th></tr></thead>
+<div class="panel scroll"><h2>Link list (LLDP)</h2><table><thead><tr><th>A</th><th>B</th><th>Type</th><th>Link</th><th>BGP</th></tr></thead>
 <tbody>{lrows}</tbody></table></div>
 </main>
 <script>
@@ -666,7 +666,7 @@ function select(name){{
   svg.querySelectorAll('.nd').forEach(e=>{{if(nb.has(e.dataset.n))e.classList.add('hi');if(e.dataset.n===name)e.classList.add('sel');}});
   const d=D[name];
   document.getElementById('d-title').textContent=d.name+' · '+d.role;
-  const f=[['Mgmt',d.mgmt_ip],['모델',d.model],['EOS',d.eos],['ASN',d.asn],['Router-ID',d.router_id],['Loopback0',d.lo0],['VTEP',d.lo1],
+  const f=[['Mgmt',d.mgmt_ip],['Model',d.model],['EOS',d.eos],['ASN',d.asn],['Router-ID',d.router_id],['Loopback0',d.lo0],['VTEP',d.lo1],
     ['BGP',d.bgp_total?d.bgp_est+'/'+d.bgp_total+' Established':''],['BGP down',(d.bgp_down||[]).join(', ')],['MLAG',d.mlag],['Remote VTEP',(d.remote_vteps||[]).join(', ')]];
   document.getElementById('d-facts').innerHTML=f.filter(x=>x[1]).map(x=>'<span><b>'+esc(x[0])+'</b>'+esc(x[1])+'</span>').join('');
   document.getElementById('d-ifs').innerHTML=d.ifs.map(r=>'<tr><td><b>'+esc(r[0])+'</b></td><td>'+esc(r[1]||'-')+'</td><td>'+esc(r[2]||'-')+
@@ -685,10 +685,10 @@ document.querySelectorAll('tr[data-n]').forEach(t=>t.addEventListener('click',()
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--targets", nargs="+", default=["dc1", "dc2"], help="MCP 인벤토리 그룹/장비 이름 (기본: dc1 dc2)")
+    ap.add_argument("--targets", nargs="+", default=["dc1", "dc2"], help="MCP inventory group/device names (default: dc1 dc2)")
     ap.add_argument("--out", default=os.path.join(HERE, "topology.html"))
-    ap.add_argument("--json", default=os.path.join(HERE, "topology.json"), help="수집 원본 저장 경로")
-    ap.add_argument("--from-json", help="이미 수집한 JSON으로 HTML만 다시 생성")
+    ap.add_argument("--json", default=os.path.join(HERE, "topology.json"), help="Path to save collected source data")
+    ap.add_argument("--from-json", help="Regenerate HTML from previously collected JSON")
     a = ap.parse_args()
     if a.from_json:
         data = json.load(open(a.from_json))
@@ -700,7 +700,7 @@ def main():
     bad = [n["name"] for n in model["nodes"].values() if n["bgp_down"] or n["status"] != "success"]
     print(f"{len(model['nodes'])} devices, {len(model['links'])} links -> {a.out}")
     if bad:
-        print("주의(BGP 다운 또는 응답 실패): " + ", ".join(sorted(bad)))
+        print("Attention (BGP down or no response): " + ", ".join(sorted(bad)))
 
 
 if __name__ == "__main__":

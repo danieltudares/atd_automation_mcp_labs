@@ -1,118 +1,118 @@
-# Batfish 사전 검증 (Pre-flight) 가이드
+# Batfish Preflight Validation Guide
 
-`lab guide/evpn-vxlan-labs.md`의 Lab 1~6은 모두 같은 리듬으로 진행됩니다 — `group_vars`를 고치고,
-`make build_dc{n}`으로 설정을 만들고, `make deploy_dc{n}_*`로 장비에 밀어넣고, 그다음에야 `show`
-명령어나 ANTA로 결과를 확인합니다. 이 흐름의 문제는 **틀렸다는 걸 배포한 뒤에야 안다**는 점입니다.
-Border Leaf의 MTU를 한쪽만 9214로 적어 놓았거나, leaf 두 대에 같은 라우터 ID를 준 경우, 장비에
-설정이 올라가고 세션이 죽고 나서야 발견됩니다.
+Labs 1–6 in `lab guide/evpn-vxlan-labs.md` follow the same sequence: edit `group_vars`, generate
+configurations with `make build_dc{n}`, push them with `make deploy_dc{n}_*`, and only then check
+the results with `show` commands or ANTA. The drawback is **discovering mistakes after deployment**.
+If a Border Leaf has MTU 9214 on only one end, or two leafs share a router ID, the problem appears
+only after configurations are applied and sessions fail.
 
-이 가이드는 그 사이에 한 단계를 끼워 넣습니다.
+This guide adds a step between building and deploying.
 
 ```
-group_vars 수정
+Edit group_vars
      ↓
-make build_dc{n}          ← AVD가 intended/configs/*.cfg 생성
+make build_dc{n}          ← AVD generates intended/configs/*.cfg
      ↓
-make preflight            ← ★ Batfish: 장비를 건드리지 않고 설정만으로 검증
+make preflight            ← ★ Batfish: validate configurations without touching devices
      ↓
-make deploy_dc{n}_*       ← 여기서부터 실제 장비에 반영
+make deploy_dc{n}_*       ← Actual device changes begin here
      ↓
-make verify_dc{n}         ← ANTA: 살아있는 장비의 상태 검증
+make verify_dc{n}         ← ANTA: validate live device state
 ```
 
-> 이 가이드는 `evpn-vxlan-labs.md`와 **병행**하는 별도 문서입니다. Lab 1~6을 순서대로 진행하되,
-> 각 랩에서 `make build_dc{n}`을 끝낸 직후 여기 §6의 해당 랩 검사를 돌리면 됩니다.
+> Use this guide **alongside** `evpn-vxlan-labs.md`. Work through Labs 1–6 in order, running the relevant
+> checks from §6 immediately after `make build_dc{n}` in each lab.
 
 <br>
 
-## 1. Batfish는 무엇이고, ANTA와 무엇이 다른가
+## 1. What Is Batfish, and How Does It Differ from ANTA?
 
 | | **Batfish** | **ANTA** |
 |---|---|---|
-| 검증 대상 | 설정 파일 (`intended/configs/*.cfg`) | 살아있는 장비의 실제 상태 |
-| 실행 시점 | **배포 전** | 배포 후 |
-| 장비 접속 | 하지 않음 | eAPI로 접속 |
-| 원리 | 설정을 파싱해 라우팅/포워딩 동작을 **시뮬레이션** | `show` 명령 결과를 기대값과 비교 |
-| 잡아내는 것 | 설정끼리의 모순 (MTU/AS/IP 불일치, 도달 불가 경로) | 실제 장애 (링크 다운, 세션 끊김, 리소스 부족) |
-| 못 잡는 것 | 케이블 오배선, 하드웨어 문제, 배포 누락 | 배포하기 전의 실수 |
+| Validation target | Configuration files (`intended/configs/*.cfg`) | Actual live device state |
+| When to run | **Before deployment** | After deployment |
+| Device access | None | Connects over eAPI |
+| Method | Parse configurations and **simulate** routing/forwarding | Compare `show` results against expectations |
+| Detects | Configuration inconsistencies (MTU/AS/IP mismatches, unreachable destinations) | Actual failures (down links/sessions, resource shortages) |
+| Cannot detect | Miswiring, hardware problems, missed deployments | Mistakes before deployment |
 
-둘은 대체 관계가 아니라 **짝**입니다. Batfish는 "이 설정을 그대로 밀어넣으면 논리적으로 성립하는가"를,
-ANTA는 "실제로 그렇게 됐는가"를 답합니다. 이 랩에서 실제로 두 도구가 서로 다른 문제를 잡아낸 사례는
-`lab guide/batfish-avd-anta-verification-report.md` §5에 기록되어 있습니다.
+The tools **work together**. Batfish asks whether the configurations form a logically valid network;
+ANTA checks whether the deployed network actually behaves that way. A case where each tool found
+different problems is recorded in `lab guide/batfish-avd-anta-verification-report.md` §5.
 
-Batfish는 설정을 **읽기만** 합니다. 장비에 접속하지도, 어떤 설정도 바꾸지도 않으므로 운영 중인
-패브릭에 대해서도 안전하게 돌릴 수 있습니다.
+Batfish **only reads configuration files**. It neither connects to devices nor changes configurations,
+so it can be run safely against configurations for a live fabric.
 
 <br>
 
-## 2. 설치
+## 2. Installation
 
-### 2-1. ATD 환경의 제약과 이 저장소의 설치 방식
+### 2-1. ATD Constraints and This Repository's Installation Method
 
-Batfish 공식 배포 방식은 Docker 컨테이너입니다.
+Batfish is officially distributed as a Docker container.
 
 ```bash
 docker run --name batfish -v batfish-data:/data -p 9997:9997 -p 9996:9996 batfish/allinone
 ```
 
-그런데 **ATD 프로그래머빌리티 IDE 자체가 컨테이너 안**이라 Docker 데몬이 없습니다(`docker` 명령어도,
-`/var/run/docker.sock`도 없습니다). 그래서 이 저장소의 `batfish/install_batfish.sh`는 같은
-`batfish/allinone` 이미지를 **Docker Registry API로 직접 내려받아 풀어 놓고**, 그 안에 들어 있는
-`allinone-bundle.jar`를 호스트의 JVM으로 직접 실행합니다. Batfish 서비스는 순수 Java 프로세스라
-컨테이너 격리 없이도 그대로 동작합니다.
+However, **the ATD Programmability IDE itself runs inside a container** with no Docker daemon (`docker`
+and `/var/run/docker.sock` are absent). This repository's `batfish/install_batfish.sh` therefore
+**downloads and extracts the same `batfish/allinone` image through the Docker Registry API**,
+then runs its `allinone-bundle.jar` directly with the host JVM. Batfish is a pure Java service
+and works without container isolation.
 
-정리하면 설치 스크립트가 하는 일은 네 가지입니다.
+The installer performs four steps:
 
-1. Java 25 JRE(Eclipse Temurin) 설치 — Batfish 실행에 필요. `../batfish-service/jre/`에 내려받습니다.
-   2026-08 이후의 `batfish/allinone:latest` jar는 Java 21 이상(class file 65)으로 빌드되어 있어 ATD(Debian 12)의
-   apt에 있는 OpenJDK 17로는 실행되지 않고, 이미지에 들어 있는 JRE는 glibc 2.38을 요구해 호스트에서 돌지 않습니다.
-   그래서 glibc 의존성이 낮은 Temurin 바이너리를 따로 받고, `batfishctl.sh`가 이 JRE를 우선 사용합니다.
-2. `batfish/allinone:latest` 이미지 매니페스트/레이어를 레지스트리에서 내려받아 `rootfs/`에 전개
-3. `allinone-bundle.jar` 확보 확인
-4. 이미지에 동봉된 `pybatfish` wheel 설치 — **서비스와 클라이언트 버전이 정확히 일치**하게 하려고
-   PyPI가 아니라 이미지 안의 wheel을 씁니다
+1. Install Java 25 JRE (Eclipse Temurin), required for Batfish, into `../batfish-service/jre/`.
+   Since 2026-08, `batfish/allinone:latest` jars require Java 21 or later (class file 65). OpenJDK 17
+   from ATD's Debian 12 apt repository is too old; the image's JRE requires glibc 2.38 and cannot run on the host.
+   Download Temurin binaries with a lower glibc requirement instead; `batfishctl.sh` prefers this JRE.
+2. Download the `batfish/allinone:latest` image manifest/layers and extract them into `rootfs/`.
+3. Verify that `allinone-bundle.jar` is present.
+4. Install the bundled `pybatfish` wheel, ensuring **an exact client/service version match**.
+   Use the wheel from the image rather than PyPI.
 
-### 2-2. 실행
+### 2-2. Run the Installer
 
 ```bash
 cd /home/coder/project/labfiles/atd_avd_l3_dc
 make bf_install
 ```
 
-약 600MB를 내려받으므로 몇 분 걸립니다. 설치물은 저장소 밖 `../batfish-service/`에 놓입니다
-(`ansible-avd`/`ansible-cvp` collection과 같은 sibling 위치 규칙).
+The download is about 600 MB and takes a few minutes. Installation files reside outside the repository
+in `../batfish-service/`, following the same sibling-directory convention as `ansible-avd`/`ansible-cvp`.
 
 ```
 /home/coder/project/labfiles/
-├── atd_avd_l3_dc/        <- 이 저장소
-│   └── batfish/          <- 검증 도구 (저장소에 포함)
-└── batfish-service/      <- Batfish 서비스 실체 (저장소 밖, 재설치 가능)
-    ├── jre/bin/java      <- Temurin JRE 25 (batfishctl.sh가 우선 사용)
+├── atd_avd_l3_dc/        <- This repository
+│   └── batfish/          <- Validation tools (tracked in the repository)
+└── batfish-service/      <- Batfish service files (outside the repository; reinstallable)
+    ├── jre/bin/java      <- Temurin JRE 25 (preferred by batfishctl.sh)
     ├── rootfs/allinone-bundle.jar
-    ├── data/containers/  <- 스냅샷 저장소
+    ├── data/containers/  <- Snapshot storage
     └── logs/
 ```
 
-정상 종료 시 마지막 줄:
+Final output after successful installation:
 
 ```
 pybatfish 2026.08.27.3685
 
-설치 완료. 다음 순서로 진행하세요:
-  ./batfish/batfishctl.sh start     # Batfish 서비스 기동
-  ./batfish/batfishctl.sh status    # 상태 확인
-  make preflight                    # 배포 전 사전 검증
+Installation complete. Next steps:
+  ./batfish/batfishctl.sh start     # Start the Batfish service
+  ./batfish/batfishctl.sh status    # Check status
+  make preflight                    # Run pre-deployment validation
 ```
 
-> **Docker를 쓸 수 있는 환경이라면** 위 `docker run` 한 줄로 서비스를 띄우고, `pip install pybatfish`만
-> 하면 됩니다. 그 경우 `make bf_install`/`bf_start`는 건너뛰고 §4부터 그대로 쓰면 됩니다 — 검증
-> 스크립트는 `localhost:9996`에 붙기만 하면 되므로 서비스를 어떻게 띄웠는지는 상관없습니다.
+> **If Docker is available**, start the service with the `docker run` command above and run `pip install pybatfish`.
+> Skip `make bf_install`/`bf_start` and continue from §4. The validation scripts only need access to
+> `localhost:9996`, regardless of how the service was started.
 
 <br>
 
-## 3. 서비스 기동과 설치 확인
+## 3. Start the Service and Verify Installation
 
-### 3-1. 기동
+### 3-1. Start the Service
 
 ```bash
 make bf_start
@@ -122,176 +122,176 @@ make bf_start
 running (pid 9159, port 9996)
 ```
 
-`batfishctl.sh`가 제공하는 명령은 다음과 같습니다.
+`batfishctl.sh` provides these commands:
 
-| 명령 | 설명 |
+| Command | Description |
 |---|---|
-| `./batfish/batfishctl.sh start` | 서비스 기동 (포트가 응답할 때까지 최대 2분 대기) |
-| `./batfish/batfishctl.sh stop` | 정지 |
-| `./batfish/batfishctl.sh restart` | 재기동 |
-| `./batfish/batfishctl.sh status` | 상태 확인 |
-| `./batfish/batfishctl.sh log` | 서비스 로그 실시간 확인 |
+| `./batfish/batfishctl.sh start` | Start the service (wait up to 2 minutes for a port response) |
+| `./batfish/batfishctl.sh stop` | Stop |
+| `./batfish/batfishctl.sh restart` | Restart |
+| `./batfish/batfishctl.sh status` | Check status |
+| `./batfish/batfishctl.sh log` | Follow service logs |
 
-`make bf_start` / `make bf_stop` / `make bf_status`도 같은 동작입니다.
+`make bf_start`, `make bf_stop`, and `make bf_status` perform the same actions.
 
-> ATD 랩이 재시작되면 서비스 프로세스는 죽지만 `../batfish-service/` 디렉토리는 남습니다.
-> 재설치 없이 `make bf_start`만 다시 하면 됩니다. Java까지 사라졌다면 `make bf_install`을 다시
-> 실행하세요(이미 받아 놓은 레이어는 재사용합니다).
+> An ATD restart stops the service process but preserves `../batfish-service/`.
+> Run `make bf_start` again without reinstalling. If Java is also missing, rerun `make bf_install`;
+> previously downloaded layers are reused.
 
-### 3-2. 설치가 제대로 됐는지 확인
+### 3-2. Verify the Installation
 
-먼저 클라이언트가 서비스에 붙는지 봅니다.
+First check that the client can connect to the service.
 
 ```bash
 python3 -c "
 from pybatfish.client.session import Session
 bf = Session(host='localhost')
 bf.set_network('smoke-test')
-print('연결 OK, 네트워크 목록:', bf.list_networks())
+print('Connected OK, networks:', bf.list_networks())
 "
 ```
 
 ```
-연결 OK, 네트워크 목록: ['smoke-test']
+Connected OK, networks: ['smoke-test']
 ```
 
-그다음 실제 설정으로 스냅샷을 만들어 보는 것이 진짜 확인입니다. 공통 검사만 돌려 보세요
-(랩 시나리오 검사는 건너뜁니다).
+The definitive check is creating a snapshot from actual configurations. Run only the common checks,
+skipping lab scenarios.
 
 ```bash
 python3 batfish/preflight.py --labs none
 ```
 
 ```
-스냅샷: /home/coder/project/labfiles/atd_avd_l3_dc/batfish/snapshots/dc1-dc2
-노드 24개: s1-brdr1, s1-brdr2, s1-core1, s1-core2, s1-host1, s1-host2, s1-leaf1, ...
+Snapshot: /home/coder/project/labfiles/atd_avd_l3_dc/batfish/snapshots/dc1-dc2
+24 nodes: s1-brdr1, s1-brdr2, s1-core1, s1-core2, s1-host1, s1-host2, s1-leaf1, ...
 
-[공통 검사]
-  [✔] 설정 파싱                24개 파일 모두 ARISTA로 파싱, 노드 24개 (경고 61건은 Batfish 미지원 문법으로 확인됨)
-  [✔] 미정의 참조               존재하지 않는 ACL/route-map/peer-group/prefix-list 참조 없음
-  [✔] 중복 IP                 설계상 공유 주소(anycast GW 7개, MLAG 공유 VTEP 6개) 외 중복 없음
-  [✔] 물리 토폴로지              L1 링크 58개 / L3 인접 628개, 모든 Ethernet 인터페이스의 대향이 확인됨
-  [✔] L3 링크 MTU             IP가 붙은 모든 P2P 링크의 양단 MTU 일치
-  [✔] BGP 세션 호환성            176개 세션 모두 UNIQUE_MATCH (AS/IP/peer-group 정합)
-  [✔] BGP 세션 수립(모델)         176개 세션 모두 ESTABLISHED (언더레이 도달성까지 성립)
-  [✔] VTEP 간 도달성            VTEP 6개 × 출발 노드 12대 = 72개 조합 모두 도달 가능
+[Common checks]
+  [✔] Configuration parsing         All 24 files parsed as ARISTA, 24 nodes (61 warnings confirmed as unsupported Batfish syntax)
+  [✔] Undefined references          No references to nonexistent ACLs/route-maps/peer-groups/prefix-lists
+  [✔] Duplicate IPs                 No duplicates except intentionally shared addresses (7 anycast GWs, 6 shared MLAG VTEPs)
+  [✔] Physical topology             58 L1 links / 628 L3 adjacencies, remote endpoints identified for all Ethernet interfaces
+  [✔] L3 link MTU                   Matching MTUs at both ends of every P2P link with IP addresses
+  [✔] BGP session compatibility     All 176 sessions UNIQUE_MATCH (consistent AS/IP/peer-group)
+  [✔] BGP session establishment (model)  All 176 sessions ESTABLISHED (including underlay reachability)
+  [✔] VTEP reachability             All 6 VTEPs × 12 source nodes = 72 combinations reachable
 
 ========================================================================
 PASS 8 / FAIL 0 / WARN 0 / SKIP 0
 ========================================================================
 ```
 
-**노드 24개가 모두 잡히고 8개 공통 검사가 PASS**로 나오면 설치·기동이 정상입니다.
-여기까지 확인한 뒤에 §6의 시나리오별 검증으로 넘어가세요.
+If **all 24 nodes appear and all eight common checks PASS**, installation and startup are working.
+Then proceed to the scenario checks in §6.
 
 <br>
 
-## 4. 스냅샷이 만들어지는 방식
+## 4. How Snapshots Are Built
 
-Batfish는 "스냅샷"(설정 파일 묶음 + 물리 토폴로지) 단위로 동작합니다. `batfish/bf_lib.py`가
-저장소의 설정을 모아 스냅샷을 만드는데, 그 과정에서 두 가지 가공이 필요합니다. 검사 결과를
-해석하려면 이 두 가지를 알고 있어야 합니다.
+Batfish operates on snapshots: a set of configuration files plus physical topology. `batfish/bf_lib.py`
+collects repository configurations into a snapshot, applying two transformations. Understand these
+to interpret the results correctly.
 
-### 4-1. 설정 정규화 — 원본은 건드리지 않습니다
+### 4-1. Configuration Normalization — Original Files Stay Untouched
 
-이 저장소의 설정 소스는 성격이 다른 세 갈래입니다.
+This repository has three different configuration sources.
 
-| 소스 | 성격 |
+| Source | Type |
 |---|---|
-| `sites/dc{n}/intended/configs/*.cfg` | AVD가 만든 **완전한** running-config (spine/leaf/border-leaf) |
-| `sites/dc{n}/dci_configs/*.cfg` | 손으로 관리하는 **설정 조각** (DCI core) |
-| `sites/dc{n}/host_configs/*.cfg` | 손으로 관리하는 **설정 조각** (서버 엔드포인트) |
+| `sites/dc{n}/intended/configs/*.cfg` | AVD-generated **complete** running-config (spine/leaf/border-leaf) |
+| `sites/dc{n}/dci_configs/*.cfg` | Handwritten **configuration snippets** (DCI core) |
+| `sites/dc{n}/host_configs/*.cfg` | Handwritten **configuration snippets** (server endpoints) |
 
-뒤의 두 갈래는 `eos_config`로 밀어넣는 조각이라 `hostname` 줄이 없고, 인터페이스도
-`interface ethernet1`처럼 소문자로 적혀 있습니다. 그래서 스냅샷을 만들 때 사본에 한해
-다음을 보정합니다.
+The latter two are snippets pushed through `eos_config`, without `hostname` lines, and with
+lowercase interface names such as `interface ethernet1`. Snapshot creation applies these fixes
+to copies only:
 
-- `hostname <파일명>` 줄이 없으면 추가
-- `interface ethernet1` → `interface Ethernet1` 등 EOS 표준 표기로 정규화
-- **모든** 설정 파일 맨 앞에 `! device: <hostname> (cEOS-lab, EOS-4.36.0F)` 헤더 추가
+- Add `hostname <filename>` if absent.
+- Normalize interface names to standard EOS forms, such as `interface ethernet1` → `interface Ethernet1`.
+- Add `! device: <hostname> (cEOS-lab, EOS-4.36.0F)` at the start of **every** configuration file.
 
-마지막 헤더가 특히 중요합니다. EOS `show running-config`의 첫 줄인데, 이게 없으면 Batfish가 설정을
-**Cisco IOS로 오탐**해서 `vrf instance A`, `neighbor X peer group Y` 같은 EOS 전용 문법을 전부
-파싱하지 못합니다. 실제로 헤더 없이 돌리면 스파인 설정은 통째로 `FAILED`가 나고, 나머지도
-파싱 경고가 수백 건 쏟아집니다. 헤더를 붙이면 24개 파일 모두 `ARISTA`로 인식됩니다.
+The last header is essential. It is the first line of EOS `show running-config`; without it, Batfish
+**misidentifies the configuration as Cisco IOS** and cannot parse EOS-specific syntax such as
+`vrf instance A` or `neighbor X peer group Y`. Without the header, entire spine configurations
+fail parsing and other devices produce hundreds of warnings. With it, all 24 files are recognized as `ARISTA`.
 
-> 이 가공은 **`batfish/snapshots/` 아래 사본에만** 적용됩니다. `sites/` 아래 원본 설정 파일은
-> 어떤 경우에도 수정되지 않습니다.
+> These transformations apply **only to copies under `batfish/snapshots/`**. Original configurations
+> under `sites/` are never modified.
 
-### 4-2. 물리 토폴로지 자동 생성
+### 4-2. Automatic Physical Topology Generation
 
-Batfish에게 "어느 포트가 어느 포트에 물려 있는지"를 알려주지 않으면, IP 서브넷만 보고 L3 인접을
-추측합니다. 그러면 실제로는 케이블이 없는 곳도 통한다고 계산해서 결과를 믿을 수 없게 됩니다.
+Without port-to-port wiring information, Batfish infers L3 adjacencies from IP subnets. This can
+predict connectivity where no cable exists, making results unreliable.
 
-다행히 이 저장소의 설정에는 인터페이스 description에 대향 정보가 전부 들어 있습니다.
+This repository's interface descriptions contain the remote endpoint information.
 
 ```
-description P2P_s1-spine1_Ethernet2            <- AVD가 생성 (leaf -> spine)
-description MLAG_s1-leaf2_Ethernet1            <- AVD가 생성 (MLAG peer-link)
-description SERVER_s1-host1_Ethernet1          <- AVD가 생성 (host-facing)
-description P2P_LINK_TO_s1-brdr1_Ethernet4     <- dci_configs 수기 작성
-description DCI_P2P_LINK_TO_s2-core1_Ethernet4 <- dci_configs 수기 작성 (DC1 <-> DC2)
-description PortChan1_s1-leaf1_Ethernet4       <- host_configs 수기 작성
+description P2P_s1-spine1_Ethernet2            <- AVD-generated (leaf -> spine)
+description MLAG_s1-leaf2_Ethernet1            <- AVD-generated (MLAG peer-link)
+description SERVER_s1-host1_Ethernet1          <- AVD-generated (host-facing)
+description P2P_LINK_TO_s1-brdr1_Ethernet4     <- Handwritten in dci_configs
+description DCI_P2P_LINK_TO_s2-core1_Ethernet4 <- Handwritten in dci_configs (DC1 <-> DC2)
+description PortChan1_s1-leaf1_Ethernet4       <- Handwritten in host_configs
 ```
 
-`bf_lib.build_layer1()`이 이 description들을 파싱해 `layer1_topology.json`(58개 링크)을 자동 생성합니다.
-description이 없는 링크(`s{n}-core1`↔`s{n}-core2`의 포트채널 멤버 — 설정에 `channel-group 16`만 있고
-대향 정보가 없습니다)는 `bf_lib.py`의 `L1_OVERRIDES`에 손으로 적어 둡니다.
+`bf_lib.build_layer1()` parses these descriptions to generate `layer1_topology.json` automatically (58 links).
+Links without descriptions, such as `s{n}-core1`↔`s{n}-core2` port-channel members with only `channel-group 16`
+and no remote endpoint information, are manually listed in `L1_OVERRIDES` in `bf_lib.py`.
 
-> 새 장비나 새 링크를 추가했는데 공통 검사의 **물리 토폴로지** 항목이 "대향 미확인 인터페이스"를
-> 경고하면, 그 인터페이스에 위 형식의 description이 없다는 뜻입니다. AVD가 만드는 설정이라면
-> description은 자동으로 붙으므로, 보통은 정적 설정 쪽에 description을 추가하거나
-> `L1_OVERRIDES`에 한 줄 넣으면 해결됩니다.
+> If the **Physical topology** check warns about interfaces with unknown remote endpoints after adding a device/link,
+> those interfaces lack descriptions in the expected format. AVD adds descriptions automatically,
+> so the usual fix is to add descriptions to static configurations or add an entry
+> to `L1_OVERRIDES`.
 
 <br>
 
-## 5. 공통 검사 11종 — 랩과 무관하게 항상 돌리는 것
+## 5. Eleven Common Checks — Always Run, Regardless of Lab
 
-`make preflight`는 어떤 랩을 하든 아래 11가지를 먼저 확인합니다.
+`make preflight` starts with these eleven checks for every lab.
 
-| 검사 | 무엇을 보는가 | 실패하면 |
+| Check | What It Examines | Meaning of Failure |
 |---|---|---|
-| **설정 파싱** | 24개 파일이 ARISTA로 인식되고 노드가 만들어지는가. Batfish가 이해 못 한 줄 중 **알려진 미지원 문법 목록에 없는 것**이 있는가 | 설정 문법 오류이거나, AVD가 새 기능을 렌더링하기 시작했다는 뜻 |
-| **미정의 참조** | 존재하지 않는 ACL/route-map/prefix-list/peer-group을 참조하는 곳이 있는가 | 오타이거나 `group_vars`에서 이름을 잘못 적음 |
-| **중복 IP** | 서로 다른 장비가 같은 IP를 들고 있는가. **anycast GW**(`ip address virtual`)와 **MLAG 쌍의 공유 VTEP 주소**는 설계상 정상이므로 제외 | 라우터 ID/Loopback 주소 충돌 — BGP가 안 붙는 대표 원인 |
-| **물리 토폴로지** | 모든 Ethernet 인터페이스의 대향이 확인되는가 (§4-2) | description 누락이거나 링크 정의 실수 |
-| **L3 링크 MTU** | IP가 붙은 P2P 링크 양단의 MTU가 같은가 | VXLAN 패킷이 조각나거나 OSPF/BGP가 안 붙는 전형적 원인 |
-| **BGP 세션 호환성** | 176개 세션의 AS 번호/피어 IP/peer-group 설정이 서로 맞물리는가 (`UNIQUE_MATCH`) | 한쪽에만 네이버를 적었거나 remote-as를 잘못 적음 |
-| **BGP 세션 수립(모델)** | 위 세션들이 **언더레이 도달성까지 포함해** 실제로 붙을 수 있는가 (`ESTABLISHED`) | 피어 주소로 가는 경로가 없음 — 링크 shutdown, 언더레이 라우팅 누락 등 |
-| **VTEP 간 도달성** | 모든 VXLAN 터널 종단(Loopback1)이 서로 언더레이로 도달 가능한가 (ICMP, 72개 조합) | VXLAN 캡슐화 목적지가 막힘 — **BGP는 멀쩡한데 트래픽만 죽는** 상태 |
-| **VXLAN(UDP 4789) 도달성** | 같은 72개 조합을 **실제 VXLAN 패킷(UDP 4789)** 으로 다시 본다 | 경로는 있는데 ACL 등이 UDP 4789만 막음 — **ping까지 되는데 트래픽만 죽는** 상태 (§7-B) |
-| **ACL 라인 도달성** | 앞 라인에 가려 절대 매칭되지 않는 ACL 라인(shadowing)이 있는가. ACL이 없으면 SKIP | ACL 순서 실수 — 의도한 허용/차단이 동작하지 않음 |
-| **DCI ACL 정책** | Border Leaf의 DCI(core) 방향 인터페이스에 인바운드 ACL이 있으면, 모든 DCI 인터페이스에 빠짐없이 걸렸는지 + 필수 트래픽(ICMP/BGP/BFD multihop/VXLAN) PERMIT, 관리 프로토콜(SSH/Telnet/SNMP) DENY인지. ACL이 없으면 SKIP | 정책 누락/과잉 차단 (§7-B) |
+| **Configuration parsing** | Are all 24 files recognized as ARISTA and modeled as nodes? Are any unparsed lines **absent from the known unsupported syntax list**? | Configuration syntax error, or AVD has started rendering a new feature |
+| **Undefined references** | References to nonexistent ACLs/route-maps/prefix-lists/peer-groups | Typo or incorrect name in `group_vars` |
+| **Duplicate IPs** | Same IP on different devices, excluding intentional **anycast GWs** (`ip address virtual`) and **shared MLAG VTEP addresses** | Router ID/loopback conflict, a common BGP establishment failure |
+| **Physical topology** | Remote endpoint identified for every Ethernet interface (§4-2) | Missing description or incorrect link definition |
+| **L3 link MTU** | Matching MTUs on both ends of P2P links with IP addresses | A common cause of VXLAN fragmentation or OSPF/BGP establishment problems |
+| **BGP session compatibility** | Matching AS numbers, peer IPs, and peer-group settings for 176 sessions (`UNIQUE_MATCH`) | Neighbor configured on only one side, or incorrect remote-as |
+| **BGP session establishment (model)** | Can sessions establish **including underlay reachability** (`ESTABLISHED`)? | No route to the peer IP: shutdown link, missing underlay routing, etc. |
+| **VTEP reachability** | Mutual underlay reachability among all VXLAN endpoints (Loopback1), using ICMP across 72 combinations | VXLAN destination blocked: **BGP is healthy but traffic fails** |
+| **VXLAN (UDP 4789) reachability** | Repeat the 72 combinations with **actual VXLAN packets (UDP 4789)** | Routes exist but an ACL blocks UDP 4789: **even ping works while traffic fails** (§7-B) |
+| **ACL line reachability** | Lines that can never match because earlier lines shadow them; SKIP if no ACLs exist | ACL ordering error: intended permits/denies do not work |
+| **DCI ACL policy** | If inbound ACLs exist on Border Leaf DCI-facing interfaces, verify complete coverage plus PERMIT for ICMP/BGP/BFD multihop/VXLAN and DENY for SSH/Telnet/SNMP; SKIP if no ACLs exist | Missing policy or excessive blocking (§7-B) |
 
-BGP 관련 두 검사의 차이가 중요합니다. **호환성**은 설정 두 개를 나란히 놓고 아귀가 맞는지만 보고,
-**수립**은 Batfish가 언더레이 라우팅까지 계산해서 피어 IP에 실제로 패킷이 닿는지를 봅니다.
-DCI core 사이 링크를 shutdown하면 호환성은 여전히 PASS지만 수립은 FAIL이 됩니다.
+The distinction between BGP checks matters. **Compatibility** compares configurations for consistency;
+**establishment** calculates underlay routing to determine whether packets can actually reach peer IPs.
+Shutting down an inter-core DCI link leaves compatibility PASS but makes establishment FAIL.
 
-그리고 **VTEP 간 도달성**은 BGP 검사가 전부 통과해도 따로 봐야 합니다. EVPN 피어링은
-`Loopback0`(라우터 ID)를 쓰고 VXLAN 캡슐화는 `Loopback1`(VTEP)을 쓰기 때문에, 언더레이에서
-VTEP 주소만 막히면 **BGP 세션은 전부 Established인데 호스트 트래픽만 죽습니다**.
-`show bgp evpn summary`로는 아무 이상이 보이지 않는 장애이며, §7-A에서 이 상황을 직접 만들어 봅니다.
+**VTEP reachability** must also be checked even if every BGP check passes. EVPN peering uses
+`Loopback0` (router ID), while VXLAN encapsulation uses `Loopback1` (VTEP). Blocking only the VTEP
+address leaves **all BGP sessions Established while host traffic fails**.
+`show bgp evpn summary` reveals no problem. Section §7-A reproduces this condition.
 
-**VXLAN(UDP 4789) 도달성**을 ICMP 검사와 따로 두는 이유도 같습니다. 경로가 멀쩡해도 중간 ACL이
-ICMP와 BGP는 통과시키고 UDP 4789만 막으면, VTEP끼리 ping도 되고 BGP도 붙는데 VXLAN 트래픽만
-버려집니다. ICMP로만 보면 PASS가 나오므로 데이터 평면 프로토콜 그대로 한 번 더 봅니다(§7-B).
+**VXLAN (UDP 4789) reachability** is separate from ICMP for the same reason: an ACL may allow
+ICMP/BGP while blocking UDP 4789. VTEP ping and BGP then work while VXLAN traffic is discarded.
+An ICMP-only check would PASS, so validate the data plane protocol separately (§7-B).
 
 <br>
 
-## 6. 랩 시나리오별 검증
+## 6. Validation per Lab Scenario
 
-각 랩에서 `group_vars`를 수정하고 `make build_dc1` / `make build_dc2`를 돌린 **직후**, 배포 전에
-해당 랩 번호로 검사를 돌립니다.
+Run the relevant lab checks **immediately after** editing `group_vars` and running
+`make build_dc1` / `make build_dc2`, before deployment.
 
 ```bash
-python3 batfish/preflight.py --labs 3        # Lab 3만
+python3 batfish/preflight.py --labs 3        # Lab 3 only
 python3 batfish/preflight.py --labs 2,3      # Lab 2, 3
-make preflight                               # 공통 + Lab 1~6 전체
+make preflight                               # Common checks + all Labs 1–6
 ```
 
-공통 검사 11종은 어떤 경우에도 함께 실행됩니다.
+All eleven common checks always run as well.
 
-### Lab 1 — VLAN 30/40/50 추가
+### Lab 1 — Add VLANs 30/40/50
 
 ```bash
 make build_dc1 && make build_dc2
@@ -299,106 +299,106 @@ python3 batfish/preflight.py --labs 1
 ```
 
 ```
-[Lab 1 시나리오 검사]
-  [✔] VLAN 30/40/50 SVI/게이트웨이     leaf 8대 모두 VLAN 30,40,50 SVI 존재, anycast GW/VRF 양 DC 동일
-  [✔] VLAN 30/40/50 VXLAN VNI 매핑    VLAN 30->VNI 10030  VLAN 40->VNI 10040  VLAN 50->VNI 10050
+[Lab 1 scenario checks]
+  [✔] VLAN 30/40/50 SVI/gateway       All 8 leafs have VLAN 30,40,50 SVIs, with identical anycast GW/VRF across both DCs
+  [✔] VLAN 30/40/50 VXLAN VNI mapping  VLAN 30->VNI 10030  VLAN 40->VNI 10040  VLAN 50->VNI 10050
 ```
 
-- **SVI/게이트웨이** — leaf 8대(양 DC) 전부에 `Vlan30`/`Vlan40`/`Vlan50`이 있고, VRF가 `A`이며,
-  anycast GW IP가 `10.30.30.1`/`10.40.40.1`/`10.50.50.1`로 **양 DC 동일**한지 확인합니다.
-  VXLAN 스트레치는 두 DC의 게이트웨이 IP가 같아야 성립하므로, 한쪽 `fabric_services.yml`만 고치고
-  다른 쪽을 잊는 실수가 여기서 잡힙니다.
-- **VNI 매핑** — `mac_vrf_vni_base: 10000` + VLAN ID 규칙대로 VNI가 붙었는지 확인합니다.
-  두 DC의 VNI가 다르면 같은 VLAN이라도 서로 다른 L2 도메인이 됩니다.
+- **SVI/gateway:** All eight leafs across both DCs must have `Vlan30`/`Vlan40`/`Vlan50`, in VRF `A`,
+  with identical anycast gateway IPs `10.30.30.1`/`10.40.40.1`/`10.50.50.1` in **both DCs**.
+  This stretch design requires matching gateway IPs, so editing only one DC's `fabric_services.yml`
+  is detected here.
+- **VNI mapping:** Verify `mac_vrf_vni_base: 10000` + VLAN ID mappings.
+  Different VNIs place the same VLAN in different Layer 2 domains.
 
-### Lab 2 — Border Leaf 편입
+### Lab 2 — Integrate Border Leafs
 
 ```bash
 python3 batfish/preflight.py --labs 2
 ```
 
 ```
-[Lab 2 시나리오 검사]
-  [✔] Border Leaf 편입              Border Leaf 4대 렌더링됨: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
-  [✔] Border Leaf ↔ DCI core 언더레이  P2P eBGP 8개 세션 수립 (172.16.255.0/24 대역)
-  [✔] Border Leaf 로컬 EVPN 오버레이     spine과 EVPN 세션 8개 수립
+[Lab 2 scenario checks]
+  [✔] Border Leaf integration           4 Border Leafs rendered: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
+  [✔] Border Leaf ↔ DCI core underlay   8 P2P eBGP sessions established (172.16.255.0/24 range)
+  [✔] Border Leaf local EVPN overlay    8 EVPN sessions established with spines
 ```
 
-- **편입** — `inventory.yml`과 `BrdrLeafs` 블록 주석을 풀어야 `s{n}-brdr*.cfg`가 생성됩니다.
-  둘 중 하나만 풀면 설정 파일 자체가 안 만들어지므로 여기서 FAIL이 납니다.
-- **DCI core 언더레이** — `core_interfaces` 주석을 풀어야 생기는 `172.16.255.x/31` P2P 링크와
-  그 위의 eBGP 8개 세션이 **수립 가능한지**까지 봅니다. `core_interfaces`만 잊으면 앞의 두 항목은
-  PASS인데 이것만 FAIL이 나서, 세 곳 중 어디를 빠뜨렸는지 바로 알 수 있습니다.
-- **로컬 EVPN 오버레이** — Border Leaf가 자기 DC의 spine과 EVPN 세션을 맺는지 확인합니다.
-  이 시점에는 반대쪽 DC와의 세션이 **없는 것이 정상**입니다(그게 Lab 3).
+- **Integration:** Uncomment both `inventory.yml` entries and `BrdrLeafs` to generate `s{n}-brdr*.cfg`.
+  If either is omitted, configuration files are missing and this check fails.
+- **DCI core underlay:** Validate the `172.16.255.x/31` P2P links created by `core_interfaces`
+  and whether all eight eBGP sessions can establish. Missing `core_interfaces` makes this check fail
+  while the other integration checks pass, identifying which of the three edit locations was missed.
+- **Local EVPN overlay:** Verify sessions between Border Leafs and their local spines.
+  Sessions to the opposite DC should **not yet exist**; those belong to Lab 3.
 
-### Lab 3 — EVPN Gateway 활성화
+### Lab 3 — Enable EVPN Gateway
 
 ```bash
 python3 batfish/preflight.py --labs 3
 ```
 
 ```
-[Lab 3 시나리오 검사]
-  [✔] EVPN Gateway 원격 피어링    DC 간 EBGP_MULTIHOP EVPN 세션 8개 수립 (Loopback0 10.1.0.x ↔ 10.1.0.1xx)
-  [✔] EVPN 경로 재발신 표시        'domain remote'가 Border Leaf 4대에만 존재: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
-  [✔] VTEP 간 언더레이 도달성       s1-leaf1(10.1.1.14) → s2-leaf1(10.1.1.114) 경로 32개 ACCEPTED
+[Lab 3 scenario checks]
+  [✔] EVPN Gateway remote peering       8 inter-DC EBGP_MULTIHOP EVPN sessions established (Loopback0 10.1.0.x ↔ 10.1.0.1xx)
+  [✔] EVPN route re-origination markers 'domain remote' appears only on 4 Border Leafs: s1-brdr1, s1-brdr2, s2-brdr1, s2-brdr2
+  [✔] Inter-VTEP underlay reachability  s1-leaf1(10.1.1.14) → s2-leaf1(10.1.1.114) has 32 ACCEPTED paths
         s1-leaf1 → s1-spine1 → s1-brdr1 → s1-core1 → s2-core1 → s2-brdr1 → s2-spine1 → s2-leaf1
 ```
 
-이 랩이 Batfish의 가치가 가장 잘 드러나는 지점입니다.
+This lab illustrates Batfish's value particularly well.
 
-- **원격 피어링** — `evpn_gateway` 주석을 풀면 생기는 DC 간 EVPN 세션이 실제로 붙을 수 있는지
-  검증합니다. 이건 **멀티홉** eBGP라서, `10.1.0.2`(s1-brdr1 Loopback0)에서 `10.1.0.102`(s2-brdr1
-  Loopback0)까지 DCI를 넘어가는 언더레이 경로가 살아 있어야만 성립합니다. Batfish는 그 경로를
-  실제로 계산해서 답을 냅니다 — 배포하지 않고도 "붙을 것"임을 알 수 있습니다.
-- **재발신 표시** — `rd evpn domain remote` / `route-target ... domain remote` 설정이 Border Leaf
-  **에만** 있는지 봅니다. leaf에 이게 나타나면 `filter.tenants`나 node_group 배치가 잘못된 것입니다.
-  (Batfish는 EVPN 재발신 자체를 모델링하지 않으므로 이 항목만 설정 텍스트로 확인합니다.)
-- **VTEP 도달성** — DC1 leaf의 VTEP 주소에서 DC2 leaf의 VTEP 주소까지 traceroute를 시뮬레이션합니다.
-  결과에 전체 경로(spine → brdr → core → core → brdr → spine → leaf)가 그대로 나오므로, 트래픽이
-  의도한 대로 Border Leaf와 DCI를 경유하는지 눈으로 확인할 수 있습니다. 경로가 32개인 것은
-  spine 2대 × brdr 2대 × core 2쌍 × 목적지 MLAG 2대의 ECMP 조합입니다.
+- **Remote peering:** Verify that inter-DC EVPN sessions created by enabling `evpn_gateway` can establish.
+  These are **multihop** eBGP sessions: an underlay path must cross the DCI from `10.1.0.2`
+  (s1-brdr1 Loopback0) to `10.1.0.102` (s2-brdr1 Loopback0). Batfish calculates that path,
+  predicting session establishment before deployment.
+- **Re-origination markers:** Verify `rd evpn domain remote` / `route-target ... domain remote` appear
+  **only on Border Leafs**. Appearance on ordinary leafs suggests incorrect `filter.tenants` or node_group placement.
+  (Batfish does not model EVPN re-origination itself, so this check inspects configuration text.)
+- **VTEP reachability:** Simulate traceroutes from a DC1 leaf VTEP to a DC2 leaf VTEP.
+  Full paths (spine → brdr → core → core → brdr → spine → leaf) show whether traffic traverses
+  the intended Border Leafs and DCI. The 32 paths represent ECMP combinations of
+  two spines × two Border Leafs × two core pairs × two destination MLAG members.
 
-### Lab 4 — New-Tenant, VLAN별 전용 VRF
+### Lab 4 — New-Tenant, Dedicated VRF per VLAN
 
 ```bash
 python3 batfish/preflight.py --labs 4
 ```
 
 ```
-[Lab 4 시나리오 검사]
-  [✔] VLAN 100/200 SVI/게이트웨이    leaf 8대 모두 VLAN 100,200 SVI 존재, anycast GW/VRF 양 DC 동일
-  [✔] VLAN 100/200 VXLAN VNI 매핑   VLAN 100->VNI 20100  VLAN 200->VNI 20200
-  [✔] 테넌트 VRF 분리               leaf 8대에 vrf 100 / vrf 200 인스턴스 존재 (VLAN별 전용 VRF)
-  [✔] VRF 100/200 격리             VRF 100 라우팅 테이블에 VLAN 200 대역(10.200.200.0/24) 경로 없음
+[Lab 4 scenario checks]
+  [✔] VLAN 100/200 SVI/gateway         All 8 leafs have VLAN 100,200 SVIs, with identical anycast GW/VRF across both DCs
+  [✔] VLAN 100/200 VXLAN VNI mapping   VLAN 100->VNI 20100  VLAN 200->VNI 20200
+  [✔] Tenant VRF separation           All 8 leafs have vrf 100 / vrf 200 instances (a dedicated VRF per VLAN)
+  [✔] VRF 100/200 isolation           No route to VLAN 200 subnet (10.200.200.0/24) in the VRF 100 routing table
 ```
 
-- **SVI/VNI/VRF 인스턴스** — Lab 1과 같은 검사지만 기대 VRF가 `A`가 아니라 `100`/`200`입니다.
-  Lab 4의 핵심 함정 — `fabric_services.yml`의 tenant 주석만 풀고 `fabric.yml`의 `filter.tenants`에
-  `New-Tenant`를 추가하지 않으면 **아무 leaf에도 렌더링되지 않는다** — 가 여기서 바로 잡힙니다.
-  그 경우 세 항목이 한꺼번에 FAIL로 나옵니다.
-- **VRF 격리** — VRF `100`의 라우팅 테이블을 실제로 뽑아서 `10.200.200.0/24` 경로가 새어 들어오지
-  않았는지 확인합니다. route-target을 잘못 적어 VRF가 의도치 않게 이어지는 사고를 배포 전에 잡습니다.
-  이건 `show`로 확인하려면 배포 후 각 leaf에 들어가야 하는 항목입니다.
+- **SVI/VNI/VRF instances:** As in Lab 1, but expecting VRFs `100`/`200` rather than `A`.
+  This catches Lab 4's main pitfall: uncommenting the tenant in `fabric_services.yml` but failing to
+  add `New-Tenant` to `filter.tenants` in `fabric.yml`, so **no leaf renders the services**.
+  Three checks fail together in that case.
+- **VRF isolation:** Inspect the VRF `100` routing table for leaked `10.200.200.0/24` routes.
+  This detects accidental VRF connectivity from incorrect route-targets before deployment.
+  Checking the same issue with `show` commands requires visiting each leaf after deployment.
 
-### Lab 5 — DCI Core CloudVision 태그
+### Lab 5 — DCI Core CloudVision Tags
 
 ```bash
 python3 batfish/preflight.py --labs 5
 ```
 
 ```
-[Lab 5 시나리오 검사]
-  [✔] DCI core 설정 파싱        core 4대 파싱/라우팅 모델 정상: s1-core1, s1-core2, s2-core1, s2-core2
-  [✔] CVP topology 태그 변수     cv_device_tags 활성: sites/dc1/group_vars/dc1_dci.yml, sites/dc2/group_vars/dc2_dci.yml
+[Lab 5 scenario checks]
+  [✔] DCI core configuration parsing   Parsing/routing models valid for 4 cores: s1-core1, s1-core2, s2-core1, s2-core2
+  [✔] CVP topology tag variables      cv_device_tags enabled: sites/dc1/group_vars/dc1_dci.yml, sites/dc2/group_vars/dc2_dci.yml
 ```
 
-Lab 5는 CVP 메타데이터(태그)만 다루고 장비 설정은 바꾸지 않으므로 **Batfish가 직접 검증할 대상이
-아닙니다**. 대신 두 가지를 봅니다.
+Lab 5 changes CVP metadata (tags), without changing device configurations, so **Batfish cannot
+validate the tags directly**. Instead, check:
 
-- core 4대의 설정이 여전히 정상 파싱되는지 (태그 작업 중 설정을 건드리지 않았는지 확인)
-- `dc{n}_dci.yml`의 `cv_device_tags`가 주석 해제되어 활성 상태인지 (YAML 직접 확인)
+- All four core configurations still parse correctly (no accidental configuration changes during tagging).
+- `cv_device_tags` is uncommented and active in `dc{n}_dci.yml` (inspect YAML directly).
 
 ### Lab 6 — Connectivity Monitoring
 
@@ -407,85 +407,85 @@ python3 batfish/preflight.py --labs 6
 ```
 
 ```
-[Lab 6 시나리오 검사]
-  [✔] 프로브 소스 Loopback210      leaf 4대에 VRF A 전용 /32 고유 주소 구성
+[Lab 6 scenario checks]
+  [✔] Probe source Loopback210        Unique /32 addresses dedicated to VRF A on 4 leafs
         s1-leaf1: 10.255.10.14/32 (vrf A)
         s1-leaf2: 10.255.10.16/32 (vrf A)
         s2-leaf3: 10.255.10.115/32 (vrf A)
         s2-leaf4: 10.255.10.117/32 (vrf A)
-  [✔] virtual source-nat 짝 맞춤   4대 모두 Loopback210 + source-nat 쌍 구성
-  [✔] 프로브 경로 s1-leaf1 → s2-host2   10.255.10.14 → 10.10.10.22 ACCEPTED
-  [✔] 프로브 경로 s1-leaf2 → s2-host2   10.255.10.16 → 10.10.10.22 ACCEPTED
-  [✔] 프로브 경로 s2-leaf3 → s1-host1   10.255.10.115 → 10.10.10.11 ACCEPTED
-  [✔] 프로브 경로 s2-leaf4 → s1-host1   10.255.10.117 → 10.10.10.11 ACCEPTED
+  [✔] virtual source-nat pairing       All 4 devices have paired Loopback210 + source-nat configurations
+  [✔] Probe path s1-leaf1 → s2-host2    10.255.10.14 → 10.10.10.22 ACCEPTED
+  [✔] Probe path s1-leaf2 → s2-host2    10.255.10.16 → 10.10.10.22 ACCEPTED
+  [✔] Probe path s2-leaf3 → s1-host1    10.255.10.115 → 10.10.10.11 ACCEPTED
+  [✔] Probe path s2-leaf4 → s1-host1    10.255.10.117 → 10.10.10.11 ACCEPTED
 ```
 
-- **Loopback210** — 랩 가이드가 강조하는 두 가지 실수(주소를 leaf마다 다르게 줄 것, VRF는 `A`일 것)를
-  그대로 검사합니다. `id` 값을 복사하다 두 leaf에 같은 `/32`를 주면 여기서 FAIL입니다.
-- **source-nat 짝 맞춤** — `loopback_interfaces`와 `virtual_source_nat_vrfs`는 항상 짝으로 다녀야
-  하는데, 한쪽만 적는 실수가 흔합니다. Loopback210이 있는 장비 집합과 source-nat이 설정된 장비
-  집합이 정확히 같은지 비교합니다.
-- **프로브 경로** — 각 leaf의 프로브 소스 주소에서 감시 대상 호스트까지 실제로 패킷이 닿는지
-  시뮬레이션합니다. 배포 후 `show monitor connectivity`에서 `Packet Loss 0%`가 나올지를
-  배포 전에 미리 아는 셈입니다.
+- **Loopback210:** Check both requirements highlighted by the lab guide: unique per-leaf addresses
+  and VRF `A`. Accidentally copying the same `/32` address to two leafs fails this check.
+- **source-nat pairing:** `loopback_interfaces` and `virtual_source_nat_vrfs` must be configured together.
+  Missing one is common. Compare the sets of devices with Loopback210 and source-nat;
+  they must be identical.
+- **Probe paths:** Simulate packet delivery from each leaf's probe source to its monitored host.
+  This predicts whether `show monitor connectivity` will report `Packet Loss 0%`
+  after deployment.
 
 <br>
 
-## 7. 검사기 자체를 믿을 수 있는가 — 자가 진단
+## 7. Checking the Checker — Self-Tests
 
-"전부 PASS"라는 결과는 검사가 아무것도 안 하고 있어도 나옵니다. 그래서 **일부러 고장을 낸 설정에
-대해 정말 FAIL이 나는지** 확인하는 자가 진단을 함께 둡니다.
+An all-PASS report could also come from checks that do nothing. The self-tests confirm
+that **deliberately broken configurations actually fail**.
 
 ```bash
 make preflight_selftest
 ```
 
-정상 스냅샷을 복제한 뒤 사본에만 일곱 가지 고장을 주입하고, 해당 검사가 FAIL로 바뀌는지 봅니다
-(저장소의 원본 설정은 건드리지 않습니다).
+Clone a valid snapshot, inject seven faults into the copies, and verify that the relevant checks fail.
+Original repository configurations remain untouched.
 
-| 주입한 고장 | 기대 결과 | 실제 결과 |
+| Injected Fault | Expected Result | Actual Result |
 |---|---|---|
-| Border Leaf에서 원격 EVPN 피어링/`domain remote` 제거 (Lab 3 미적용 상태 재현) | Lab 3 두 항목 FAIL | FAIL — "DC 간 brdr↔brdr EVPN 세션 없음 (evpn_gateway 블록 주석 해제 필요)" |
-| DCI 방향 P2P 링크 한쪽 MTU만 9214 → 1500 | L3 링크 MTU FAIL | FAIL — 1개 링크 MTU 불일치 |
-| 서로 다른 leaf에 같은 Loopback0 주소 부여 | 중복 IP FAIL | FAIL — 중복 IP 1건, 연쇄로 BGP 세션 4개도 FAIL |
-| DCI core 간 링크 shutdown | BGP 세션 수립 FAIL | FAIL — 2개 세션 수립 불가 (호환성은 여전히 PASS) |
-| Edge(Border Leaf)에서 원격 VTEP(`10.1.1.102`)을 Null0으로 블랙홀 | VTEP 간 도달성 FAIL | FAIL — 도달 불가 6건. **BGP 세션 수립·EVPN Gateway 피어링은 PASS 유지** |
-| DCI ACL(`DCI-EDGE-IN`)에서 VXLAN(UDP 4789) 허용 줄 누락 | VXLAN(UDP 4789) 도달성 + DCI ACL 정책 FAIL | FAIL — UDP 4789 도달 불가 6건, `1000 deny ip any any`에 걸림. **ICMP VTEP 검사·BGP 수립은 PASS 유지** |
-| DCI ACL에 `15 deny tcp any any`를 끼워 넣어 BGP 허용 줄을 가림 | ACL 라인 도달성 + DCI ACL 정책 + BGP 세션 수립 FAIL | FAIL — 가려진 라인 2건, BGP 세션 16개 수립 불가, 연쇄로 VTEP 도달성도 FAIL |
+| Remove remote EVPN peering/`domain remote` from Border Leafs (reproduce incomplete Lab 3) | Two Lab 3 checks FAIL | FAIL — "No inter-DC brdr↔brdr EVPN sessions (uncomment the evpn_gateway block)" |
+| Lower MTU from 9214 to 1500 on only one end of a DCI P2P link | L3 link MTU FAIL | FAIL — 1 link with mismatched MTUs |
+| Assign the same Loopback0 address to different leafs | Duplicate IPs FAIL | FAIL — 1 duplicate IP, plus 4 BGP sessions fail as a consequence |
+| Shut down inter-core DCI links | BGP session establishment FAIL | FAIL — 2 sessions cannot establish (compatibility still PASS) |
+| Blackhole remote VTEP `10.1.1.102` to Null0 at the edge (Border Leaf) | VTEP reachability FAIL | FAIL — 6 unreachable combinations. **BGP establishment/EVPN Gateway peering remain PASS** |
+| Omit VXLAN (UDP 4789) permit rule from DCI ACL (`DCI-EDGE-IN`) | VXLAN (UDP 4789) reachability + DCI ACL policy FAIL | FAIL — 6 unreachable UDP 4789 combinations hit `1000 deny ip any any`. **ICMP VTEP/BGP establishment remain PASS** |
+| Insert `15 deny tcp any any` in the DCI ACL to shadow BGP permit rules | ACL line reachability + DCI ACL policy + BGP establishment FAIL | FAIL — 2 shadowed rules, 16 BGP sessions cannot establish; VTEP reachability also fails as a consequence |
 
-마지막 두 케이스는 부수적으로 배울 점이 있습니다.
+Two additional observations from these scenarios:
 
-- **라우터 ID 중복**은 중복 IP 검사뿐 아니라 BGP 세션 호환성/수립까지 연쇄로 FAIL시킵니다 —
-  하나의 실수가 여러 검사에 나타나는 것이 정상입니다.
-- **DCI core 링크 하나를 죽여도** Lab 3의 "VTEP 간 언더레이 도달성"은 여전히 PASS입니다.
-  `s1-core2 ↔ s2-core2` 경로가 살아 있기 때문이고, 이건 이 설계가 **의도한 이중화가 실제로
-  동작한다**는 증거입니다(경로 수가 32개에서 16개로 줄어든 것으로 확인됩니다).
+- **Duplicate router IDs** fail both duplicate IP checks and BGP compatibility/establishment.
+  One mistake appearing in multiple checks is expected.
+- **Disabling one DCI core path** still leaves Lab 3's inter-VTEP underlay reachability PASS,
+  because `s1-core2 ↔ s2-core2` remains available. This demonstrates that the design's
+  **intended redundancy works**; the path count drops from 32 to 16.
 
 
 <br>
 
-## 7-A. 실습 — Edge에서 통신을 끊어 보고 Batfish가 잡는지 확인
+## 7-A. Exercise — Break Connectivity at the Edge and Verify Batfish Detects It
 
-앞의 자가 진단은 스냅샷 사본만 건드립니다. 이번에는 **실제 랩에 장애를 만들어 보고**, 배포 전에
-Batfish가 그걸 잡아내는지, 그리고 배포한 뒤 다른 도구들은 그 장애를 보는지 비교합니다.
+Self-tests modify only snapshot copies. This exercise **creates a fault in the actual lab** to compare
+Batfish's pre-deployment detection with what other tools observe after deployment.
 
-### 왜 이 시나리오인가
+### Why This Scenario?
 
-DC 간 통신이 끊기는 방식 중 가장 찾기 어려운 것은 **제어 평면은 멀쩡한데 데이터 평면만 죽는** 경우입니다.
-이 패브릭에서 두 평면은 서로 다른 주소를 씁니다.
+An inter-DC outage where **the control plane is healthy but the data plane fails** is particularly hard to find.
+The two planes use different addresses in this fabric.
 
-| | 쓰는 주소 | 이 랩의 값 |
+| | Address Used | Lab Values |
 |---|---|---|
-| EVPN 피어링 (제어 평면) | `Loopback0` — 라우터 ID | `10.1.0.2` ↔ `10.1.0.102` |
-| VXLAN 캡슐화 (데이터 평면) | `Loopback1` — VTEP | `10.1.1.2` ↔ `10.1.1.102` |
+| EVPN peering (control plane) | `Loopback0` — router ID | `10.1.0.2` ↔ `10.1.0.102` |
+| VXLAN encapsulation (data plane) | `Loopback1` — VTEP | `10.1.1.2` ↔ `10.1.1.102` |
 
-그래서 **VTEP 주소로 가는 경로만 막으면** BGP 세션은 전부 `Established`로 남고 경로 교환도 계속되는데
-호스트 트래픽만 사라집니다. `show bgp evpn summary`로는 아무 이상이 보이지 않습니다.
+**Blocking only the route to a VTEP address** leaves all BGP sessions `Established` and exchanging
+routes, while host traffic disappears. `show bgp evpn summary` shows no problem.
 
-Edge(Border Leaf, `s1-brdr1`/`s1-brdr2`)를 무대로 삼는 이유는 **DC 간 트래픽이 반드시 여기를 지나기**
-때문입니다. Lab 3의 EVPN Gateway가 경로를 재발신하므로, DC1 leaf가 보는 DC2 호스트의 next-hop은
-DC2 leaf가 아니라 자기 DC의 Border Leaf VTEP(`10.1.1.2`)이고, 그 Border Leaf가 다시
-`10.1.1.102`(DC2 Border Leaf VTEP)로 캡슐화해 DCI를 건넙니다. 실제 장비에서 확인할 수 있습니다.
+The edge (Border Leafs `s1-brdr1`/`s1-brdr2`) is the fault location because **all inter-DC traffic passes
+through it**. Lab 3 EVPN Gateways re-originate routes, so a DC1 leaf sees its local Border Leaf VTEP
+(`10.1.1.2`) as the next hop for DC2 hosts. The Border Leaf then re-encapsulates toward
+`10.1.1.102` (DC2 Border Leaf VTEP) across the DCI. Verify this on a device:
 
 ```
 $ ssh s1-leaf1
@@ -496,14 +496,14 @@ s1-leaf1# show bgp evpn route-type mac-ip vni 10010
                                        10.1.1.2      ...  65000 65099 65199 65100 65102 i
 ```
 
-`10.1.1.2` — DC2 호스트인데 next-hop이 **DC1 자기 쪽 Border Leaf의 VTEP**입니다. 즉 이 한 주소
-(`10.1.1.102`)를 Edge에서 막으면 DC1 ↔ DC2 전체가 끊깁니다.
+`10.1.1.2` is **DC1's own Border Leaf VTEP**, despite the destination being a DC2 host. Blocking just
+`10.1.1.102` at the edge therefore breaks all DC1 ↔ DC2 traffic.
 
-### 1) 장애 주입 — `group_vars`에 잘못된 정적 경로 한 줄
+### 1) Inject the Fault — One Incorrect Static Route in `group_vars`
 
-Border Leaf는 AVD가 관리하는 장비이므로, 장비에 직접 손대는 대신 **AVD 입력 파일을 고칩니다**.
-실제 현장에서 사고가 나는 방식 그대로입니다. `sites/dc1/group_vars/dc1_fabric.yml`의 `BrdrLeafs`
-블록에 이미 주석 처리된 채로 준비되어 있으니 주석만 해제하세요.
+Border Leafs are AVD-managed, so **edit the AVD input file** rather than the device directly,
+reproducing how a real configuration error could occur. The block is already present and commented
+out under `BrdrLeafs` in `sites/dc1/group_vars/dc1_fabric.yml`; simply uncomment it.
 
 ```yaml
     - group: BrdrLeafs
@@ -518,8 +518,8 @@ Border Leaf는 AVD가 관리하는 장비이므로, 장비에 직접 손대는 �
             interface: 'null0'
 ```
 
-> AVD 6.0.0부터 `destination_address_prefix` 키가 `prefix`로 바뀌었습니다. 예전 표기로 쓰면
-> `make build_dc1`이 스키마 검증에서 바로 실패합니다.
+> Since AVD 6.0.0, `destination_address_prefix` has been renamed to `prefix`. Using the old key
+> makes `make build_dc1` fail schema validation immediately.
 
 ```bash
 make build_dc1
@@ -528,62 +528,62 @@ grep "^ip route" sites/dc1/intended/configs/s1-brdr1.cfg
 
 ```
 ip route 0.0.0.0/0 192.168.0.1
-ip route 10.1.1.102/32 Null0        <- 주입된 장애
+ip route 10.1.1.102/32 Null0        <- Injected fault
 ```
 
-### 2) 배포 전 — Batfish가 잡아냅니다
+### 2) Before Deployment — Batfish Detects the Fault
 
 ```bash
 make preflight
 ```
 
 ```
-[공통 검사]
-  [✔] 설정 파싱              24개 파일 모두 ARISTA로 파싱, 노드 24개
-  [✔] 중복 IP               설계상 공유 주소 외 중복 없음
-  [✔] 물리 토폴로지            L1 링크 58개 / L3 인접 624개
-  [✔] L3 링크 MTU           IP가 붙은 모든 P2P 링크의 양단 MTU 일치
-  [✔] BGP 세션 호환성          176개 세션 모두 UNIQUE_MATCH
-  [✔] BGP 세션 수립(모델)       176개 세션 모두 ESTABLISHED          <- 제어 평면은 멀쩡
-  [✘] VTEP 간 도달성          ICMP: VTEP 6개 중 도달 불가 조합 6건 — VXLAN 터널 단절
+[Common checks]
+  [✔] Configuration parsing            All 24 files parsed as ARISTA, 24 nodes
+  [✔] Duplicate IPs                    No duplicates except intentionally shared addresses
+  [✔] Physical topology                58 L1 links / 624 L3 adjacencies
+  [✔] L3 link MTU                      Matching MTUs at both ends of every P2P link with IP addresses
+  [✔] BGP session compatibility        All 176 sessions UNIQUE_MATCH
+  [✔] BGP session establishment (model) All 176 sessions ESTABLISHED          <- Control plane healthy
+  [✘] VTEP reachability                ICMP: 6 unreachable combinations among 6 VTEPs — VXLAN tunnels broken
         s1-brdr1 10.1.1.2  → 10.1.1.102: NULL_ROUTED (s1-brdr1)
         s1-brdr2 10.1.1.2  → 10.1.1.102: NULL_ROUTED (s1-brdr2)
         s1-leaf1 10.1.1.14 → 10.1.1.102: NO_ROUTE (s1-leaf1)
         s1-leaf2 10.1.1.14 → 10.1.1.102: NO_ROUTE (s1-leaf2)
         s1-leaf3 10.1.1.15 → 10.1.1.102: NO_ROUTE (s1-leaf3)
         s1-leaf4 10.1.1.15 → 10.1.1.102: NO_ROUTE (s1-leaf4)
-  [✘] VXLAN(UDP 4789) 도달성   UDP 4789: VTEP 6개 중 도달 불가 조합 6건 — 같은 원인
-  [-] ACL 라인 도달성          스냅샷에 IP ACL이 없음
-  [-] DCI ACL 정책            Border Leaf DCI 방향 인터페이스 8개에 인바운드 ACL 없음
+  [✘] VXLAN (UDP 4789) reachability     UDP 4789: 6 unreachable combinations among 6 VTEPs — same cause
+  [-] ACL line reachability            No IP ACLs in the snapshot
+  [-] DCI ACL policy                   No inbound ACL on 8 Border Leaf DCI-facing interfaces
 
-[Lab 3 시나리오 검사]
-  [✔] EVPN Gateway 원격 피어링   DC 간 EBGP_MULTIHOP EVPN 세션 8개 수립   <- 여기도 멀쩡
-  [✔] VTEP 간 언더레이 도달성      s1-leaf1 → s2-leaf1 경로 32개 ACCEPTED   <- leaf↔leaf는 살아 있음
+[Lab 3 scenario checks]
+  [✔] EVPN Gateway remote peering       8 inter-DC EBGP_MULTIHOP EVPN sessions established  <- Also healthy
+  [✔] Inter-VTEP underlay reachability  s1-leaf1 → s2-leaf1 has 32 ACCEPTED paths            <- Leaf↔leaf still reachable
 
 PASS 27 / FAIL 2 / SKIP 2
 ```
 
-읽을 거리가 많은 출력입니다.
+This output reveals several useful details.
 
-- **Edge에서는 `NULL_ROUTED`** — 정적 경로가 Null0으로 흘려보내고 있음을 정확히 짚습니다.
-- **leaf에서는 `NO_ROUTE`** — Edge가 그 경로를 언더레이로 광고하지 않게 되어, leaf에는 아예 경로가 없습니다.
-  하나의 원인이 위치에 따라 다른 증상으로 나타나는 것을 보여줍니다.
-- **BGP 검사 세 개는 전부 PASS** — 제어 평면만 보는 검사로는 이 장애를 절대 찾을 수 없습니다.
-- **Lab 3의 leaf↔leaf VTEP 검사도 PASS** — `10.1.1.114`(DC2 leaf VTEP)로 가는 경로는 막지 않았기
-  때문입니다. 그래서 "대표 경로 하나만 확인"하는 방식으로는 부족하고, **모든 VTEP 조합**을 봐야 합니다.
-  공통 검사의 VTEP 도달성이 이 역할을 합니다.
+- **`NULL_ROUTED` at the edge:** pinpoints the static route discarding traffic through Null0.
+- **`NO_ROUTE` at leafs:** the edge no longer advertises that route into the underlay, so leafs have no route.
+  One cause produces different symptoms at different locations.
+- **All three BGP checks PASS:** control-plane-only checks cannot detect this fault.
+- **Lab 3's leaf↔leaf VTEP check also PASS:** the route to `10.1.1.114` (DC2 leaf VTEP) is unaffected.
+  Checking a single representative path is insufficient; examine **all VTEP combinations**.
+  The common VTEP reachability check does that.
 
-여기서 멈추고 주석을 다시 채우면, 장애는 장비에 닿지도 못하고 끝납니다. 아래는 "만약 그대로 배포했다면"을
-확인하려는 경우입니다.
+If you stop here and restore the comments, the fault never reaches devices. Continue below only
+to observe what happens if it is deployed.
 
-### 3) 배포 후 — 다른 도구들은 이걸 보지 못합니다
+### 3) After Deployment — Other Checks Miss the Fault
 
 ```bash
 make deploy_dc1_eapi
 ```
 
-ANTA 결과는 장애가 없을 때와 **똑같습니다**(추가로 뜬 `VerifyRunningConfigDiffs` 2건은 running-config와
-startup-config 차이일 뿐, 장애 탐지가 아닙니다).
+ANTA results are **identical** to the healthy baseline. The two additional `VerifyRunningConfigDiffs`
+failures only report running/startup configuration differences; they do not detect the outage.
 
 ```
 s1-brdr1  VerifyBGPPeerSession      success
@@ -592,7 +592,7 @@ s1-leaf1  VerifyBGPPeerSession      success
 s1-leaf1  VerifyVxlanConfigSanity   success
 ```
 
-EVPN 세션도 정상으로 보입니다.
+EVPN sessions also appear healthy.
 
 ```
 s1-brdr1# show bgp evpn summary
@@ -601,7 +601,7 @@ s1-brdr1# show bgp evpn summary
   s2-brdr2      10.1.0.104  4 65199       317     303 01:50:19 <Estab>  51
 ```
 
-그런데 호스트 통신은 전부 끊겨 있습니다.
+Yet all cross-DC host connectivity is broken.
 
 ```
 s1-host1 → s2-host1 VLAN10   vrf 10  -> 10.10.10.21    0 received | 100% packet loss
@@ -609,10 +609,10 @@ s1-host1 → s2-host2 VLAN10   vrf 10  -> 10.10.10.22    0 received | 100% packe
 s1-host1 → s2-host1 VLAN20   vrf 20  -> 10.20.20.21    0 received | 100% packet loss
 s1-host1 → s2-host1 VLAN100  vrf 100 -> 10.100.100.21  0 received | 100% packet loss
 s1-host1 → s2-host1 VLAN200  vrf 200 -> 10.200.200.21  0 received | 100% packet loss
-s1-host1 → 로컬 anycast GW    vrf 10  -> 10.10.10.1     5 received | 0% packet loss   <- DC 내부는 정상
+s1-host1 → local anycast GW   vrf 10  -> 10.10.10.1     5 received | 0% packet loss   <- Intra-DC connectivity healthy
 ```
 
-원인은 Edge의 라우팅 테이블 한 줄입니다.
+The cause is one route in the edge routing table.
 
 ```
 s1-brdr1# show ip route 10.1.1.102
@@ -620,20 +620,20 @@ s1-brdr1# show ip route 10.1.1.102
            directly connected, Null0
 ```
 
-### 4) 원상 복구
+### 4) Restore the Original State
 
-`group_vars`의 주석을 되돌리고 다시 빌드합니다. 다만 `eos_config`는 **없는 줄을 추가할 뿐 남은 줄을
-지우지는 않으므로**, 이미 배포했다면 장비에서 정적 경로를 명시적으로 제거해야 합니다.
+Restore the comments in `group_vars` and rebuild. However, `eos_config` **adds missing lines without
+removing stale lines**, so if the fault was deployed, explicitly remove the static route from devices.
 
 ```bash
-# 1) group_vars의 static_routes를 다시 주석 처리
+# 1) Comment out static_routes in group_vars again
 make build_dc1
 
-# 2) 이미 배포했다면 장비에서 직접 제거
+# 2) If already deployed, remove the route directly from devices
 ansible -i sites/dc1/inventory.yml s1-brdr1,s1-brdr2 \
   -m arista.eos.eos_config -a "lines='no ip route 10.1.1.102/32 Null0'"
 
-# 3) 확인
+# 3) Verify
 make preflight        # PASS 29 / FAIL 0 / SKIP 2
 ```
 
@@ -644,181 +644,181 @@ s1-brdr1# show ip route 10.1.1.102
            via 172.16.255.3, Ethernet5
 ```
 
-BGP가 학습한 ECMP 경로로 돌아오고, 호스트 통신도 모두 0% 손실로 복구됩니다.
+The BGP-learned ECMP routes return, and all host connectivity recovers with 0% loss.
 
-### 이 실습이 말하는 것
+### What This Exercise Demonstrates
 
-| 도구 | 이 장애를 잡았는가 |
+| Tool | Detected This Fault? |
 |---|---|
-| **Batfish 사전 검증** (배포 전) | ✔ `VTEP 간 도달성` — 원인 위치(`s1-brdr1` Null0)까지 지목 |
-| Batfish의 BGP 검사 | ✘ 176개 세션 전부 정상으로 판정 (실제로도 정상이므로 올바른 판정) |
-| ANTA (배포 후) | ✘ BGP·VXLAN 설정 검사 모두 통과 |
-| `show bgp evpn summary` | ✘ 세션 `Estab`, 경로 51개 수신 — 이상 없음 |
-| 호스트 `ping` | ✔ 100% 손실 — 하지만 **이미 장애가 난 뒤** |
+| **Batfish preflight** (before deployment) | ✔ `VTEP reachability`, including the cause/location (`s1-brdr1` Null0) |
+| Batfish BGP checks | ✘ All 176 sessions healthy (correct, since BGP is healthy) |
+| ANTA (after deployment) | ✘ BGP/VXLAN configuration checks all pass |
+| `show bgp evpn summary` | ✘ Sessions `Estab`, 51 routes received, no issue |
+| Host `ping` | ✔ 100% loss, but **after the outage has occurred** |
 
-제어 평면만 보는 검사는 이 장애에 대해 원리적으로 침묵합니다. 데이터 평면 경로를 직접 계산해 보는
-검사만이 **배포 전에** 잡을 수 있고, 그게 Batfish를 파이프라인에 넣는 이유입니다.
+Control-plane-only checks have no evidence of this fault. Calculating data plane paths detects it
+**before deployment**, which is why Batfish belongs in the pipeline.
 
 <br>
 
-## 7-B. 실습 — DCI 경계 ACL: ping은 되는데 VXLAN만 막히는 장애
+## 7-B. Exercise — DCI Edge ACL: Ping Works but VXLAN Is Blocked
 
-> **핵심** — ACL이 ICMP·BGP는 통과시키고 VXLAN(UDP 4789)만 막으면, ping도 되고 BGP도 붙는데
-> DC 간 호스트 통신만 끊긴다. ICMP 기반 검사로는 안 보이고 **UDP 4789로 검사해야** 잡힌다.
+> **Key point:** An ACL that permits ICMP/BGP but blocks VXLAN (UDP 4789) leaves ping and BGP healthy
+> while inter-DC host traffic fails. Detect it by **testing UDP 4789**, rather than ICMP alone.
 
-### DCI를 건너는 트래픽 = ACL이 허용해야 할 것
+### Traffic Crossing the DCI — What the ACL Must Permit
 
-| 트래픽 | 포트 |
+| Traffic | Port |
 |---|---|
-| 언더레이 eBGP (brdr ↔ core), EVPN 피어링 (brdr ↔ 원격 brdr) | TCP 179 |
-| EVPN 피어 BFD | UDP 4784 |
-| VXLAN 데이터 평면 | UDP 4789 |
-| 트러블슈팅 | ICMP |
+| Underlay eBGP (brdr ↔ core), EVPN peering (brdr ↔ remote brdr) | TCP 179 |
+| EVPN peer BFD | UDP 4784 |
+| VXLAN data plane | UDP 4789 |
+| Troubleshooting | ICMP |
 
-### 실습 순서
+### Procedure
 
-`sites/dc1/group_vars/dc1_fabric.yml` → `BrdrLeafs`의 §7-B 주석 블록(`DCI-EDGE-IN`)을 사용합니다.
+Use the commented §7-B block (`DCI-EDGE-IN`) under `BrdrLeafs` in `sites/dc1/group_vars/dc1_fabric.yml`.
 
-| 단계 | 할 일 | `make build_dc1 && make preflight` 결과 |
+| Step | Action | `make build_dc1 && make preflight` Result |
 |---|---|---|
-| 1. 정상 정책 | 블록 전체 주석 해제 | 전부 PASS (`DCI ACL 정책` PASS) |
-| 2. 장애 주입 | `sequence: 50`(4789) 한 줄만 다시 주석 | `VXLAN(UDP 4789) 도달성` ✘ · `DCI ACL 정책` ✘ / **`VTEP 간 도달성`(ICMP) ✔ · BGP ✔** |
-| 3. 복구 | 블록 전체 다시 주석 | PASS 29 / SKIP 2 |
+| 1. Valid policy | Uncomment the entire block | All PASS (`DCI ACL policy` PASS) |
+| 2. Inject fault | Comment out only `sequence: 50` (4789) | `VXLAN (UDP 4789) reachability` ✘ · `DCI ACL policy` ✘ / **`VTEP reachability` (ICMP) ✔ · BGP ✔** |
+| 3. Restore | Comment out the entire block again | PASS 29 / SKIP 2 |
 
-2단계에서 Batfish가 원인 위치까지 알려 줍니다.
+At step 2, Batfish identifies the exact cause:
 
 ```
-  [✘] DCI ACL 정책   4개 인터페이스 중 정책 위반 2건
-        s1-brdr1 DCI-EDGE-IN: VXLAN (UDP 4789) 기대 PERMIT / 실제 DENY (1000 deny ip any any)
+  [✘] DCI ACL policy   2 policy violations across 4 interfaces
+        s1-brdr1 DCI-EDGE-IN: VXLAN (UDP 4789) expected PERMIT / actual DENY (1000 deny ip any any)
 ```
 
-> 실장비로 확인하려면 각 단계 뒤에 `make deploy_dc1_cvp`. CVP 배포는 설정 전체를 교체하므로
-> 3단계 배포로 ACL이 장비에서 깨끗이 지워집니다.
+> To verify on actual devices, run `make deploy_dc1_cvp` after each step. CVP replaces the full configuration,
+> so deploying step 3 removes the ACL cleanly.
 
-### 실장비 결과 (ATD, cEOS 4.36.0.1F) — Batfish 예측과 일치
+### Live Device Results (ATD, cEOS 4.36.0.1F) — Match Batfish Predictions
 
-| 확인 항목 | 정상 정책 | seq 50 누락 |
+| Check | Valid Policy | seq 50 Omitted |
 |---|---|---|
 | `show bgp evpn summary` (s1-brdr1 ↔ s2-brdr1) | Estab | **Estab** |
-| VTEP ping `ping 10.1.1.102 source Loopback1` | 성공 | **성공** |
-| ACL 카운터 | `50 permit udp ... 4789` 증가 | `1000 deny` 증가 |
-| cross-DC 호스트 ping (4대 × VRF 4개) | 16/16 | **0/16** |
+| VTEP ping `ping 10.1.1.102 source Loopback1` | Success | **Success** |
+| ACL counters | `50 permit udp ... 4789` increases | `1000 deny` increases |
+| Cross-DC host ping (4 devices × 4 VRFs) | 16/16 | **0/16** |
 
-굵은 칸이 함정입니다 — 평소 쓰는 점검 방법은 전부 정상으로 보입니다.
+The bold cells show the trap: routine checks all appear healthy.
 
-### 참고 — 라인 순서 실수 (selftest 7번)
+### Reference — Rule Ordering Error (Self-Test 7)
 
-정상 ACL의 seq 15에 `deny tcp any any`를 넣으면 뒤의 BGP 허용 줄이 가려집니다.
-→ `ACL 라인 도달성` ✘ (가려진 줄 2건) · BGP 세션 16개 ✘ · 연쇄로 VTEP 도달성 ✘
+Adding `deny tcp any any` at seq 15 in the valid ACL shadows later BGP permit rules.
+→ `ACL line reachability` ✘ (2 shadowed rules) · 16 BGP sessions ✘ · VTEP reachability also fails
 
-### 정리
+### Results Overview
 
-| 도구 | VXLAN 줄 누락을 잡는가 |
+| Tool | Detects the Missing VXLAN Rule? |
 |---|---|
-| Batfish `VXLAN(UDP 4789) 도달성` / `DCI ACL 정책` | ✔ 배포 전, 원인 줄까지 |
-| Batfish `VTEP 간 도달성`(ICMP), `show bgp`, ANTA BGP, VTEP ping | ✘ |
-| 호스트 ping | ✔ 단, 장애가 난 뒤 |
+| Batfish `VXLAN (UDP 4789) reachability` / `DCI ACL policy` | ✔ Before deployment, including the responsible rule |
+| Batfish `VTEP reachability` (ICMP), `show bgp`, ANTA BGP, VTEP ping | ✘ |
+| Host ping | ✔ After the outage occurs |
 
-> 구현 메모: `core_interfaces`에는 ACL 키가 없어 `structured_config`로 넣습니다(`ethernet_interfaces`는
-> 이름 기준 병합). deny 줄의 `log`는 cEOS가 미지원 경고를 내서 뺐습니다.
+> Implementation note: `core_interfaces` has no ACL key, so apply it through `structured_config`
+> (`ethernet_interfaces` merge by name). The deny rule omits `log` because cEOS warns that it is unsupported.
 
 <br>
 
-## 8. 랩 진행 순서에 끼워 넣기
+## 8. Add Preflight to the Lab Workflow
 
-Lab 1~6 어디서든 아래 순서를 따르면 됩니다.
+Use this sequence in any of Labs 1–6.
 
 ```bash
-# 0) 최초 1회 (또는 ATD 랩 재시작 후)
-make bf_install          # 재시작 후에는 보통 bf_start만 하면 됩니다
+# 0) Once initially (or after an ATD restart)
+make bf_install          # After a restart, bf_start alone is usually enough
 make bf_start
 
-# 1) group_vars 수정 후
+# 1) After editing group_vars
 make build_dc1
 make build_dc2
 
-# 2) 배포 전 검증  ★
-python3 batfish/preflight.py --labs <랩번호>
-#    FAIL이 있으면 group_vars로 돌아가 고치고 1)부터 다시
+# 2) Pre-deployment validation ★
+python3 batfish/preflight.py --labs <lab-number>
+#    If any checks FAIL, fix group_vars and repeat from step 1
 
-# 3) 배포
-make deploy_dc1_cvp && make deploy_dc2_cvp     # 또는 _eapi
+# 3) Deploy
+make deploy_dc1_cvp && make deploy_dc2_cvp     # Or _eapi
 
-# 4) 배포 후 검증
+# 4) Post-deployment validation
 make verify_dc1 && make verify_dc2             # ANTA
-#    호스트 간 실제 통신 확인 (ping vrf <n> <ip>)
+#    Check actual host connectivity (ping vrf <n> <ip>)
 ```
 
-검사 결과는 콘솔 출력 외에 `batfish/reports/preflight_<대상>_<타임스탬프>.md`로도 남습니다
-(표 형식 요약 + 항목별 상세). 이 디렉토리와 `batfish/snapshots/`는 매번 다시 생성되는 산출물이라
-`.gitignore`에 들어 있습니다.
+Results are printed to the console and saved to `batfish/reports/preflight_<target>_<timestamp>.md`
+(summary table plus check details). This directory and `batfish/snapshots/` contain regenerated outputs
+and are listed in `.gitignore`.
 
 <br>
 
-## 9. Batfish가 보지 못하는 것
+## 9. What Batfish Cannot See
 
-사전 검증을 신뢰하려면 한계도 정확히 알아야 합니다. 이 랩 환경에서 확인된 것들입니다.
+Reliable use requires understanding its limits. These were observed in this lab environment.
 
-- **배포됐는지 여부** — Batfish는 `intended/configs/`를 읽습니다. 그 설정이 실제 장비에 올라갔는지는
-  모릅니다. 실제로 이 저장소에서 pre-flight는 전부 PASS였지만 DCI core 4대에 설정이 배포되어 있지
-  않아 ANTA가 BGP 실패를 잡아낸 사례가 있습니다
+- **Whether configurations were deployed:** Batfish reads `intended/configs/` and cannot know whether
+  those configurations reached devices. In this repository, all preflight checks once passed while four DCI
+  cores remained unconfigured; ANTA detected the resulting BGP failures.
   (`lab guide/batfish-avd-anta-verification-report.md` §5).
-- **EVPN 컨트롤 플레인의 세부 동작** — BGP EVPN 세션이 붙을지는 계산하지만, Type-2/Type-5 경로가
-  어떻게 전파되고 Border Leaf가 어떻게 재발신하는지는 모델링하지 않습니다. `domain remote` 관련
-  설정은 텍스트 존재 여부로만 확인합니다.
-- **VXLAN 데이터 플레인의 정확한 경로** — VNI/flood-list는 읽지만, 같은 서브넷 안의 호스트 간
-  통신(예: `s1-host1` → `s2-host1`, 둘 다 `10.10.10.0/24`)은 L2로 취급해 곧바로 도달한다고
-  판정합니다. 그래서 **호스트 간 traceroute를 그대로 믿으면 안 됩니다** — §7-A에서 실제로 통신이
-  완전히 끊긴 상태에서도 Lab 6의 프로브 경로 검사는 `ACCEPTED`로 나왔습니다.
-  대신 그 통신이 성립하기 위한 전제(**VTEP 간 도달성**, VNI 일치, EVPN 세션)를 각각 검증하는 쪽으로
-  우회했고, §7-A의 장애를 잡아낸 것도 호스트 경로가 아니라 VTEP 도달성 검사입니다. 최종 확인은
-  배포 후 실제 `ping`으로 해야 한다는 점은 그대로입니다.
-- **`monitor connectivity`, `ip address virtual source-nat` 등 EOS 고유 기능** — 문법을 파싱하지
-  못합니다(§5의 "알려진 미지원 문법"). 그래서 Lab 6 검사는 Loopback 주소와 경로 도달성처럼
-  Batfish가 다룰 수 있는 부분으로 우회해 확인합니다.
-- **물리 계층** — 케이블 오배선, 트랜시버 불량, 링크 플랩은 알 수 없습니다. §4-2의 토폴로지는
-  description을 근거로 만든 "설정상의 의도"이지 실제 배선이 아닙니다.
+- **Detailed EVPN control plane behavior:** It calculates EVPN session establishment but does not model
+  Type-2/Type-5 route propagation or Border Leaf re-origination. `domain remote` checks only verify
+  the presence of configuration text.
+- **Exact VXLAN data plane paths:** It reads VNIs/flood-lists but treats same-subnet host traffic
+  (for example, `s1-host1` → `s2-host1`, both in `10.10.10.0/24`) as directly reachable at Layer 2.
+  **Do not take host-to-host traceroutes at face value.** In §7-A, Lab 6 probe paths remained
+  `ACCEPTED` even during a complete real-world outage.
+  Instead, independently validate the prerequisites: **VTEP reachability**, matching VNIs, and EVPN sessions.
+  VTEP reachability, rather than host paths, detected the §7-A fault. Final confirmation still requires
+  real `ping` tests after deployment.
+- **EOS-specific features such as `monitor connectivity` and `ip address virtual source-nat`:** These
+  cannot be parsed (known unsupported syntax in §5). Lab 6 therefore checks the supported components,
+  including loopback addresses and route reachability.
+- **Physical layer:** Miswiring, faulty transceivers, and link flaps are invisible. The §4-2 topology
+  reflects intent inferred from interface descriptions, rather than actual cabling.
 
 <br>
 
-## 10. 문제 해결
+## 10. Troubleshooting
 
-**`make bf_start` 후 `stopped`가 나옵니다**
-`../batfish-service/logs/batfish_service.log`를 확인하세요. `UnsupportedClassVersionError ... class file version 65.0`
-이면 Java가 너무 오래된 것입니다(OpenJDK 17로 최신 jar를 실행한 경우). `make bf_install`을 다시 실행하면
-`../batfish-service/jre/`에 Java 25를 받아 두고, `batfishctl.sh`가 그것을 사용합니다. `NoSuchFileException: allinone-bundle.jar`이면
-설치가 덜 된 것이니 `make bf_install`을 다시 실행합니다. 메모리 부족(`OutOfMemoryError`)이면
-`batfishctl.sh`의 `-Xmx3g`를 낮춰 보세요.
+**`make bf_start` reports `stopped`**
+Check `../batfish-service/logs/batfish_service.log`. `UnsupportedClassVersionError ... class file version 65.0`
+means Java is too old (for example, running a recent jar with OpenJDK 17). Rerun `make bf_install`
+to download Java 25 into `../batfish-service/jre/`; `batfishctl.sh` uses it. `NoSuchFileException: allinone-bundle.jar`
+means installation is incomplete; rerun `make bf_install`. For `OutOfMemoryError`,
+try lowering `-Xmx3g` in `batfishctl.sh`.
 
-**검사가 `Work terminated abnormally`로 죽습니다**
-서비스가 재시작됐거나 스냅샷 경로가 바뀐 경우입니다. `make bf_stop && make bf_start` 후 다시 실행하세요.
+**Checks stop with `Work terminated abnormally`**
+The service restarted or the snapshot path changed. Run `make bf_stop && make bf_start` and retry.
 
-**"설정 파싱"이 WARN으로 "미분류 경고"를 보고합니다**
-AVD 버전을 올렸거나 새 기능을 켜서 Batfish가 모르는 설정 줄이 생겼다는 뜻입니다. 경고에 찍힌 줄을
-보고 문제가 없는 문법이면 `batfish/preflight.py`의 `KNOWN_UNSUPPORTED` 목록에 패턴을 추가하세요.
+**Configuration parsing reports WARN with unclassified warnings**
+An AVD upgrade or newly enabled feature produced syntax Batfish does not recognize. Inspect the lines;
+if valid, add a pattern to `KNOWN_UNSUPPORTED` in `batfish/preflight.py`.
 
-**"물리 토폴로지"가 대향 미확인 인터페이스를 경고합니다**
-§4-2를 참고해 해당 인터페이스에 `..._<대향장비>_<대향인터페이스>` 형식 description을 넣거나
-`bf_lib.py`의 `L1_OVERRIDES`에 링크를 추가하세요.
+**Physical topology warns about interfaces with unknown remote endpoints**
+Following §4-2, add a description in the form `..._<remote-device>_<remote-interface>` or add the link
+to `L1_OVERRIDES` in `bf_lib.py`.
 
-**BGP 세션 수립이 FAIL인데 실제 장비에서는 잘 붙습니다**
-Batfish가 언더레이 경로를 계산하지 못한 것이므로, 대개 토폴로지가 불완전합니다(위 항목 참고).
-반대로 **Batfish는 PASS인데 실제로 안 붙는다면** 배포 누락이나 물리 장애를 의심하세요 — 그게
-ANTA가 담당하는 영역입니다.
+**BGP establishment FAILs even though sessions establish on live devices**
+Batfish could not calculate underlay paths, usually due to incomplete topology (see above).
+Conversely, **if Batfish PASSes but actual sessions fail**, suspect a missed deployment or physical fault.
+Use ANTA to investigate that operational state.
 
 <br>
 
-## 부록 — 저장소에 추가된 파일
+## Appendix — Added Repository Files
 
-| 경로 | 역할 |
+| Path | Purpose |
 |---|---|
-| `batfish/install_batfish.sh` | JRE + Batfish 서비스 + pybatfish 설치 (`make bf_install`) |
-| `batfish/batfishctl.sh` | 서비스 start/stop/restart/status/log (`make bf_start` 등) |
-| `batfish/bf_lib.py` | 스냅샷 빌더 — 설정 정규화, `layer1_topology.json` 자동 생성, anycast/MLAG 정보 추출 |
-| `batfish/preflight.py` | 검증 본체 — 공통 검사 11종 + Lab 1~6 시나리오 검사, 마크다운 리포트 생성 |
-| `batfish/selftest.py` | 검사기 자가 진단 7종 (`make preflight_selftest`) |
-| `sites/dc1/group_vars/dc1_fabric.yml` | `BrdrLeafs`에 §7-A 실습용 `static_routes` 블록과 §7-B 실습용 `DCI-EDGE-IN` ACL 블록이 주석 상태로 준비되어 있음 |
-| `batfish/snapshots/` | 생성된 스냅샷 (gitignore) |
-| `batfish/reports/` | 검증 리포트 (gitignore) |
+| `batfish/install_batfish.sh` | Install JRE + Batfish service + pybatfish (`make bf_install`) |
+| `batfish/batfishctl.sh` | Service start/stop/restart/status/log (`make bf_start`, etc.) |
+| `batfish/bf_lib.py` | Snapshot builder: normalize configurations, generate `layer1_topology.json`, extract anycast/MLAG information |
+| `batfish/preflight.py` | Validator: eleven common checks + Lab 1–6 scenarios, Markdown report generation |
+| `batfish/selftest.py` | Seven validator self-tests (`make preflight_selftest`) |
+| `sites/dc1/group_vars/dc1_fabric.yml` | Commented `static_routes` block for §7-A and `DCI-EDGE-IN` ACL block for §7-B under `BrdrLeafs` |
+| `batfish/snapshots/` | Generated snapshots (gitignored) |
+| `batfish/reports/` | Validation reports (gitignored) |
 
-Makefile 타깃: `bf_install` `bf_start` `bf_stop` `bf_status` `preflight` `preflight_dc1` `preflight_dc2` `preflight_selftest`
+Makefile targets: `bf_install` `bf_start` `bf_stop` `bf_status` `preflight` `preflight_dc1` `preflight_dc2` `preflight_selftest`

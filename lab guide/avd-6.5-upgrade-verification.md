@@ -1,94 +1,94 @@
-# AVD 6.4.0 → 6.5.0 전환 검증 기록
+# AVD 6.4.0 → 6.5.0 Upgrade Verification Record
 
-AVD 6.4.0 기준이던 이 저장소를 **AVD 6.5.0**으로 올리면서, 빌드 결과·사전 검증(Batfish)·실제 장비 상태 검증(ANTA)을
-다시 실행해 6.4.0과 비교한 기록입니다. 이번 검증은 **이미 6.4.0으로 Lab 1~6까지 배포되어 있던 랩**에서 진행했으며, 생성된
-config가 6.4.0과 완전히 같기 때문에 장비에 다시 배포하지 않았습니다.
+This record compares build outputs, preflight validation (Batfish), and live device state validation (ANTA) after
+upgrading this repository from AVD 6.4.0 to **AVD 6.5.0**. Verification used a lab **already deployed through Labs 1–6
+with 6.4.0**. The generated configurations were identical to 6.4.0, so no device redeployment was performed.
 
-| 항목 | 값 |
+| Item | Value |
 |---|---|
-| 실행일 | 2026-11-15 |
+| Date | 2026-11-15 |
 | AVD | `arista.avd` collection 6.5.0, `pyavd` 6.5.0 |
-| 함께 설치된 의존성 | `pyavd-utils` **0.0.13** (pyavd 6.5.0이 `==0.0.13`으로 고정), `anta` 1.11.0, `arista.eos` **12.3.0**, `ansible.netcommon` 8.8.0, `arista.cvp` 3.12.0 |
-| Ansible | ansible-core 2.16.14 (6.5.0 collection 요구사항: `>=2.16.0,<2.22.0`) |
-| 장비 | cEOS-lab 4.36.0.1F, 24대 + CVP (Lab 1~6 배포 상태) |
-| Batfish | `batfish/allinone` 2026.08.27 빌드, `pybatfish` 2026.8.27.3685 |
+| Installed dependencies | `pyavd-utils` **0.0.13** (pyavd 6.5.0 pins `==0.0.13`), `anta` 1.11.0, `arista.eos` **12.3.0**, `ansible.netcommon` 8.8.0, `arista.cvp` 3.12.0 |
+| Ansible | ansible-core 2.16.14 (6.5.0 collection requires `>=2.16.0,<2.22.0`) |
+| Devices | cEOS-lab 4.36.0.1F, 24 devices + CVP (Labs 1–6 deployed) |
+| Batfish | `batfish/allinone` 2026.08.27 build, `pybatfish` 2026.8.27.3685 |
 
 <br>
 
-## 결과 요약
+## Results Overview
 
-| 단계 | 명령 | 결과 |
+| Stage | Command | Result |
 |---|---|---|
-| 환경 설치 | `ansible-galaxy collection install arista.avd:==6.5.0`, `pip install pyavd==6.5.0 pyavd-utils==0.0.13` | 정상. `arista.eos` 12.3.0과 `ansible.netcommon` 8.8.0이 의존성으로 함께 설치됨 |
-| 빌드 | `make build_dc1`, `make build_dc2` | 16대 모두 성공, 경고 없음. **`intended/configs`, `structured_configs`, `documentation` 모두 6.4.0 결과와 바이트 단위로 동일** (모든 렌더링 task `changed=0`) |
-| CI drift 검사 | `ci/offline_build.sh`와 같은 조건 | 커밋된 `intended`/`documentation`과 차이 없음 |
-| Batfish | `make preflight` | **PASS 29 / FAIL 0 / WARN 0 / SKIP 2** (기준값과 동일) |
-| Batfish 자가 진단 | `make preflight_selftest` | 주입한 고장 7개 모두 탐지 |
-| ANTA | `make verify_dc1`, `make verify_dc2` (6.5.0 `anta_runner`) | DC별 252개 중 **통과 180 / 실패 16 / 스킵 56 / 오류 0** — 6.4.0과 동일. ANTA 카탈로그(`avd_catalogs/`)도 변경 없음 |
-| `arista.eos` 12.3.0 | `eos_command` (`show version`), `deploy_dc1_dci_eapi.yml --check --diff` | 정상 동작, core 2대 `changed=0` |
+| Environment installation | `ansible-galaxy collection install arista.avd:==6.5.0`, `pip install pyavd==6.5.0 pyavd-utils==0.0.13` | Successful. `arista.eos` 12.3.0 and `ansible.netcommon` 8.8.0 installed as dependencies |
+| Build | `make build_dc1`, `make build_dc2` | All 16 devices succeeded without warnings. **`intended/configs`, `structured_configs`, and `documentation` were byte-for-byte identical to 6.4.0 outputs** (all rendering tasks `changed=0`) |
+| CI drift check | Same conditions as `ci/offline_build.sh` | No differences from committed `intended`/`documentation` |
+| Batfish | `make preflight` | **PASS 29 / FAIL 0 / WARN 0 / SKIP 2** (same as baseline) |
+| Batfish self-tests | `make preflight_selftest` | All 7 injected faults detected |
+| ANTA | `make verify_dc1`, `make verify_dc2` (6.5.0 `anta_runner`) | Of 252 checks per DC: **180 passed / 16 failed / 56 skipped / 0 errors**, identical to 6.4.0. ANTA catalogs (`avd_catalogs/`) also unchanged |
+| `arista.eos` 12.3.0 | `eos_command` (`show version`), `deploy_dc1_dci_eapi.yml --check --diff` | Worked correctly; both cores `changed=0` |
 
-ANTA 실패 16건은 6.4.0 때와 같은 cEOS 환경 요인입니다.
+The 16 ANTA failures have the same cEOS environment causes as with 6.4.0.
 
-- `VerifyMemoryUtilization` (8대): 메모리 사용률 약 92%로 기준(75%)을 넘음. 컨테이너 랩이라 메모리가 빠듯함
-- `VerifyLoggingErrors` (8대): 부팅 시 생기는 `HARDWARE-0-SYSTEM_IDENTIFICATION_FAILED`(cEOS에서는 정상)와
-  BGP 세션이 올라오는 동안 남은 메시지
+- `VerifyMemoryUtilization` (8 devices): memory utilization around 92%, exceeding the 75% threshold. Memory is constrained in the container lab.
+- `VerifyLoggingErrors` (8 devices): boot-time `HARDWARE-0-SYSTEM_IDENTIFICATION_FAILED` (expected on cEOS) and
+  messages logged while BGP sessions were coming up.
 
 <br>
 
-## 1. 바뀐 버전 고정
+## 1. Updated Version Pins
 
-| 항목 | 6.4.0 | 6.5.0 | 비고 |
+| Item | 6.4.0 | 6.5.0 | Notes |
 |---|---|---|---|
-| `pyavd-utils` | `==0.0.7` | `==0.0.13` | **pyavd가 정확한 버전으로 고정**하므로 함께 바꾸지 않으면 pip 설치가 실패합니다 |
-| `anta` | `>=1.8.0` | `>=1.10.0` | 이 저장소는 이미 1.11.0을 사용 중 |
-| `arista.eos` | (별도 요구 없음, 기존 11.0.1 사용) | `>=12.2.0` | collection 설치 시 자동으로 12.3.0이 들어옴 |
+| `pyavd-utils` | `==0.0.7` | `==0.0.13` | **pyavd pins an exact version**, so failing to update it together causes pip installation to fail |
+| `anta` | `>=1.8.0` | `>=1.10.0` | This repository already uses 1.11.0 |
+| `arista.eos` | (No explicit requirement; previously 11.0.1) | `>=12.2.0` | Collection installation automatically pulled 12.3.0 |
 
-`arista.eos`는 `deploy_dc{n}_eapi.yml`, `deploy_dc{n}_dci_eapi.yml`이 직접 호출하는 `arista.eos.eos_config` 모듈의
-collection입니다. 메이저 버전이 바뀌었으므로 실제 장비에 `eos_command`와 `eos_config --check`를 실행해 동작을 확인했습니다.
+`arista.eos` supplies the `arista.eos.eos_config` module called directly by `deploy_dc{n}_eapi.yml` and
+`deploy_dc{n}_dci_eapi.yml`. Because the major version changed, `eos_command` and `eos_config --check` were tested on real devices.
 
-이 저장소에서 버전을 바꾼 파일: `setup_env.sh`, `ci/requirements.txt`, `.github/workflows/pr-validate.yml`,
-`README.md`, `CLAUDE.md`, `AGENTS.md`, `lab guide/`의 현재 버전 표기(`ci-pipeline-guide.md`, `claude-code-guide.md`,
-`codex-cli-guide.md`, `evpn-vxlan-labs.md`). 과거 시점의 실행 결과를 적은 부분은 그대로 두었습니다.
+Version references were updated in `setup_env.sh`, `ci/requirements.txt`, `.github/workflows/pr-validate.yml`,
+`README.md`, `CLAUDE.md`, `AGENTS.md`, and the current-version references in `lab guide/` (`ci-pipeline-guide.md`,
+`claude-code-guide.md`, `codex-cli-guide.md`, `evpn-vxlan-labs.md`). Historical execution records were preserved.
 
 <br>
 
-## 2. 6.5.0 릴리스 노트 중 이 랩과 관련된 항목
+## 2. Relevant Items from the 6.5.0 Release Notes
 
-6.5.0 릴리스 노트에는 Breaking Change로 표시된 항목이 없습니다. 동작을 바꾸는 새 옵션은 모두 기본값이 `false`인
-opt-in이며, 이 랩은 아무것도 켜지 않았습니다.
+The 6.5.0 release notes list no breaking changes. New behavior-changing options are opt-in and default to `false`;
+this lab enables none of them.
 
 - `avd_design_future` (eos_designs): `allow_recursive_profile_inheritance`, `fix_mlag_ibgp_peering_ipv6_pool`,
   `fix_mlag_ibgp_peering_vrfs_address_families`, `fix_virtual_source_nat_address_families`,
   `only_configure_oob_mgmt_vrf_and_ipv4_static_routes_when_used`
 - `eos_config_future` (eos_cli_config_gen): `new_bgp_peer_group_cli_order`
 
-이 랩에서 체감할 수 있는 변화는 아래 두 가지입니다.
+Two changes are visible in this lab:
 
-- **`anta_runner` 로그**: Ansible verbosity를 따르도록 바뀌어, 기본 실행에서는 경고와 오류만 출력됩니다.
-  자세한 진행 상황은 `-v` 이상으로 실행해야 보입니다.
-- **`cv_deploy`**: 상세 결과에서 CloudVision 비밀번호가 마스킹되고, proxy 환경 변수를 무시합니다.
+- **`anta_runner` logging**: now follows Ansible verbosity; default runs show only warnings and errors.
+  Use `-v` or higher to see detailed progress.
+- **`cv_deploy`**: CloudVision passwords are masked in detailed results, and proxy environment variables are ignored.
 
-> `fix_virtual_source_nat_address_families`는 Lab 6(Connectivity Monitor)에서 쓰는 `ip address virtual source-nat`와
-> 관련된 옵션입니다. 기본값(`false`)에서는 6.4.0과 출력이 같다는 것을 이번 빌드로 확인했습니다. 켜면 config가 바뀔 수
-> 있으므로, 켜기 전에 `make build_dc{n}` 후 `git diff`로 변화를 확인하세요.
-
-<br>
-
-## 3. 이번 검증에서 하지 않은 것
-
-- **장비 재배포 (`make deploy_dc{n}_cvp`, `deploy_dc{n}_eapi`)**: 생성된 config가 6.4.0과 같아 재배포해도 장비 설정
-  변경이 없으므로 실행하지 않았습니다. 따라서 6.5.0의 `cv_deploy`(CVP change control 생성·실행)는 실제로 실행해 보지
-  않았습니다. 다음에 config를 바꾸는 Lab을 진행할 때 함께 확인됩니다.
-- **README 초기 구축부터 다시 하기**: 6.4.0 검증(`avd-6.4-upgrade-verification.md`)과 달리 새 랩에서 처음부터 다시
-  구축하지는 않았습니다.
+> `fix_virtual_source_nat_address_families` relates to `ip address virtual source-nat`, used in Lab 6 (Connectivity Monitor).
+> This build confirmed that the default (`false`) produces the same output as 6.4.0. Enabling it may change configurations;
+> run `make build_dc{n}` and inspect `git diff` before using the changed configuration.
 
 <br>
 
-## 4. 참고 — ATD 재시작 후 `pybatfish`가 사라지는 문제
+## 3. What Was Not Tested
 
-ATD 랩이 재시작되면 pip로 설치한 패키지가 초기화됩니다. `setup_env.sh`는 pyavd/anta는 다시 설치하지만 `pybatfish`는
-설치하지 않으므로, `make preflight`가 `ModuleNotFoundError: No module named 'pybatfish'`로 실패할 수 있습니다.
-`../batfish-service/`가 남아 있다면 이미지에 들어 있는 wheel로 다시 설치하면 됩니다 (`make bf_install`을 다시 실행해도 됩니다).
+- **Device redeployment (`make deploy_dc{n}_cvp`, `deploy_dc{n}_eapi`)**: generated configurations matched 6.4.0,
+  so redeploying would not change device settings. The 6.5.0 `cv_deploy` behavior (creating/executing CVP change controls)
+  was therefore not exercised. It will be checked during the next lab that changes configurations.
+- **Repeating initial setup from the README**: unlike the 6.4.0 verification (`avd-6.4-upgrade-verification.md`),
+  this did not rebuild a fresh lab from scratch.
+
+<br>
+
+## 4. Reference — `pybatfish` Missing after an ATD Restart
+
+An ATD restart resets packages installed with pip. `setup_env.sh` reinstalls pyavd/anta but not `pybatfish`,
+so `make preflight` may fail with `ModuleNotFoundError: No module named 'pybatfish'`.
+If `../batfish-service/` remains, reinstall from the image's wheel (or rerun `make bf_install`).
 
 ```bash
 python3 -m pip install ../batfish-service/rootfs/pybatfish-*.whl

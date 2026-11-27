@@ -1,4 +1,4 @@
-# CI(.github/workflows/pr-validate.yml)용 AVD 툴체인 — setup_env.sh와 같은 버전으로 맞춘다
+# AVD toolchain for CI (.github/workflows/pr-validate.yml) — keep versions aligned with setup_env.sh
 ansible-core==2.16.14
 pyavd[ansible-collection]==6.5.0
 pyavd-utils==0.0.13

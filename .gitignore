@@ -5,18 +5,18 @@ sites/dc1/group_vars/dc1/vault.yml
 sites/dc2/group_vars/dc2/vault.yml
 sites/srv6-dc1/group_vars/dc1_srv6/vault.yml
 
-# Batfish: 스냅샷/리포트는 매 실행마다 다시 생성되는 산출물
+# Batfish: snapshots/reports are regenerated on every run
 batfish/snapshots/
 batfish/reports/
 
-# Python 캐시
+# Python caches
 __pycache__/
 *.pyc
 
-# EOS MCP 토폴로지: 실행할 때마다 다시 만들어지는 산출물 (mcp/topology.py)
+# EOS MCP topology: generated on every run (mcp/topology.py)
 mcp/topology.html
 mcp/topology.json
 
-# ANTA PSIRT: 실행할 때마다 inventory.yml에서 다시 만들어지는 산출물 (psirt/run_psirt.py)
+# ANTA PSIRT: outputs regenerated from inventory.yml on every run (psirt/run_psirt.py)
 sites/dc*/anta/psirt_inventory.yml
 sites/dc*/anta/reports/psirt_report.*
